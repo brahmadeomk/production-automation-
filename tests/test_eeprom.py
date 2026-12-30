@@ -14,7 +14,7 @@ from progstation.errors import ConfigurationError
 
 CONTEXT = {
     "serial": 1234,
-    "serial_text": "001234",
+    "serial_text": "ACME00001234",
     "hw_revision": "RevC",
     "product_variant": "TS-100",
     "firmware_version": "1.4.0",
@@ -26,13 +26,28 @@ CONTEXT = {
 
 
 def test_recommended_block_layout():
+    from progstation.core.eeprom import MAP_VERSION
+
     block = recommended_map().build(CONTEXT)
+    assert len(block) == 64
+    assert block[0:2] == MAP_VERSION.to_bytes(2, "big")
+    assert block[2:14] == b"ACME00001234"            # ASCII, prefix included
+    assert block[14:18] == b"RevC"
+    assert block[18:26] == b"TS-100\x00\x00"
+    assert block[26:30].hex() == "20260824"          # packed BCD date
+    assert block[38:62] == b"\xFF" * 24              # reserved, untouched
+    assert block[62:64] == crc16_ccitt(block[0:62]).to_bytes(2, "big")
+
+
+def test_v1_block_layout_is_unchanged():
+    """Units already in the field were programmed under this one."""
+    from progstation.core.eeprom import manufacturing_map_v1
+
+    block = manufacturing_map_v1().build(CONTEXT)
     assert len(block) == 32
     assert block[0:4] == (1234).to_bytes(4, "big")
     assert block[4:8] == b"RevC"
-    assert block[8:16] == b"TS-100\x00\x00"
-    assert block[16:20].hex() == "20260824"          # packed BCD date
-    assert block[28:30] == b"\xFF\xFF"               # reserved, untouched
+    assert block[16:20].hex() == "20260824"
     assert block[30:32] == crc16_ccitt(block[0:30]).to_bytes(2, "big")
 
 
@@ -143,6 +158,146 @@ def test_date_ymd_and_const_and_bytes():
 
 def test_describe_is_human_readable():
     fields = {f["name"]: f for f in recommended_map().describe(CONTEXT)}
-    assert fields["serial_number"]["text"] == "1234"
+    assert fields["serial_number"]["text"] == "ACME00001234"
     assert fields["mfg_date"]["text"] == "2026-08-24"
-    assert fields["hw_revision"]["offset"] == 4
+    assert fields["hw_revision"]["offset"] == 14
+
+
+# ------------------------------------------- 12-char ASCII serial, Modbus map
+def test_serial_is_ascii_and_reads_back_as_printed():
+    """The sensor republishes this block as Modbus registers, so the serial
+    has to read as text in a register dump, not as a packed integer."""
+    from datetime import date
+
+    from progstation.core.eeprom import recommended_map
+
+    blob = recommended_map().build({
+        "serial": 1, "serial_text": "ACME00000001",
+        "hw_revision": "RevC", "product_variant": "TS-100",
+        "firmware_version": "1.4.0", "mfg_date": date(2026, 12, 30),
+    })
+    assert blob[2:14].decode("ascii") == "ACME00000001"
+
+
+def test_block_carries_a_layout_version():
+    """Without it, a unit on the old 32-byte layout and one on this layout are
+    indistinguishable to the firmware reading them back."""
+    from progstation.core.eeprom import MAP_VERSION, recommended_map
+
+    blob = recommended_map().build({"serial": 1, "serial_text": "ACME00000001"})
+    assert int.from_bytes(blob[0:2], "big") == MAP_VERSION
+    assert MAP_VERSION >= 2, "v1 is the 32-byte uint32-serial layout"
+
+
+def test_no_field_straddles_a_modbus_register():
+    """A register is two bytes. A field starting on an odd byte splits across
+    two registers and the firmware has to reassemble it."""
+    from progstation.core.eeprom import recommended_map
+
+    for field in recommended_map().fields:
+        assert field.offset % 2 == 0, (
+            f"{field.name} starts at 0x{field.offset:04X}, an odd byte"
+        )
+        assert field.length % 2 == 0, (
+            f"{field.name} is {field.length} bytes, so the next field is misaligned"
+        )
+
+
+def test_register_map_starts_at_one_hundred():
+    from progstation.core.eeprom import modbus_registers, recommended_map
+
+    rows = {name: (first, last) for name, first, last, _, _ in
+            modbus_registers(recommended_map())}
+    assert rows["map_version"] == (100, 100)
+    assert rows["serial_number"] == (101, 106)      # 12 bytes = 6 registers
+    assert rows["hw_revision"] == (107, 108)
+    assert rows["product_variant"] == (109, 112)
+    assert rows["mfg_date"] == (113, 114)
+    assert rows["firmware_version"] == (115, 118)
+    assert rows["crc"] == (131, 131)                # block ends at register 131
+
+
+def test_block_is_64_bytes_with_room_reserved():
+    """Offsets become a published interface the moment units ship."""
+    from progstation.core.eeprom import recommended_map
+
+    emap = recommended_map()
+    assert emap.size == 64
+    used = max(f.offset + f.length for f in emap.fields if f.name != "crc")
+    assert emap.size - used >= 24, "too little reserved for a later field"
+
+
+def test_only_an_oversized_serial_blocks_production():
+    """A serial too long cannot be written at all, so it blocks. A short one
+    is padded and the unit is still correctly identified, so halting a line
+    over it would cost more than it saves."""
+    from progstation.core.eeprom import serial_width_problems
+
+    assert serial_width_problems("ACME", 8) == []            # exact fit
+    assert serial_width_problems("AC", 8) == []              # short: not blocking
+    assert serial_width_problems("ACMEX", 8), "a 13-character serial was accepted"
+
+
+def test_a_padded_serial_is_warned_about_where_it_is_fixed():
+    """Padding breaks a fixed-width Modbus contract even though it programs."""
+    from progstation.core.eeprom import serial_width_warnings
+
+    assert serial_width_warnings("ACME", 8) == []
+    assert serial_width_warnings("ACMEX", 8) == []           # that one blocks instead
+    for prefix, digits in (("AC", 8), ("ACME", 6), ("", 6)):
+        warnings = serial_width_warnings(prefix, digits)
+        assert warnings, f"{prefix!r}/{digits} was not flagged"
+        assert "padded" in warnings[0]
+
+
+def test_an_oversized_serial_says_so_rather_than_truncating():
+    """Truncation would mislabel the unit: the EEPROM and the label disagree."""
+    from datetime import date
+
+    import pytest as _pytest
+
+    from progstation.errors import StationError
+    from progstation.core.eeprom import recommended_map
+
+    with _pytest.raises(StationError):
+        recommended_map().build({
+            "serial": 1, "serial_text": "ACME000000001",   # 13 characters
+            "mfg_date": date(2026, 12, 30),
+        })
+
+
+def test_the_old_layout_still_decodes_units_already_programmed():
+    from progstation.core.eeprom import manufacturing_map_v1
+
+    emap = manufacturing_map_v1()
+    emap.validate()
+    assert emap.size == 32
+    serial = next(f for f in emap.fields if f.name == "serial_number")
+    assert serial.type == "uint32" and serial.offset == 0
+
+
+def test_project_preflight_blocks_only_an_unwritable_serial(db, config, firmware):
+    """An administrator sees this in Settings, not on a programmed board."""
+    from progstation.core.avrdude import SimulatedAvrdude
+    from progstation.core.eeprom import recommended_map
+    from progstation.core.programmer import ProgrammingEngine
+
+    engine = ProgrammingEngine(db, config, SimulatedAvrdude(), io=None)
+    project_id = db.upsert_project({
+        "ProjectName": "Widget", "MCU": "atmega328p", "HexPath": str(firmware),
+        "EepromMap": recommended_map().to_dict(),
+        "SerialPrefix": "AC", "SerialStart": 1, "SerialEnd": 99999999,
+        "SerialDigits": 8,
+    })
+    # Short: padded, so production is not blocked.
+    assert engine.validate_project(db.get_project(project_id)) == []
+
+    # Too long: cannot be written, so it is.
+    db.execute("UPDATE Projects SET SerialPrefix = ? WHERE ProjectId = ?",
+               ("ACMEX", project_id))
+    problems = engine.validate_project(db.get_project(project_id))
+    assert any("EEPROM field holds 12" in p for p in problems), problems
+
+    db.execute("UPDATE Projects SET SerialPrefix = ? WHERE ProjectId = ?",
+               ("ACME", project_id))
+    assert engine.validate_project(db.get_project(project_id)) == []

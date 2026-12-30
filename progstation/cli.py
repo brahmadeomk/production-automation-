@@ -23,7 +23,11 @@ from typing import Any, List, Optional
 from . import APP_NAME, __version__
 from .app import StationApp, configure_logging
 from .config import StationConfig, load_config
-from .core.eeprom import EepromMap, legacy_map, map_for_project, recommended_map
+from .core.eeprom import (
+    EepromMap, legacy_map, map_for_project, modbus_registers, recommended_map,
+    serial_width_warnings,
+)
+from .core.serials import format_serial
 from .core.programmer import CycleResult
 from .db.database import rows_to_dicts
 from .errors import ConfigurationError, StationError
@@ -333,7 +337,14 @@ def cmd_project_show(app: StationApp, args) -> int:
     eeprom = map_for_project(project)
     context = {
         "serial": data["NextSerial"] or 0,
-        "serial_text": str(data["NextSerial"] or 0).zfill(int(project["SerialDigits"] or 6)),
+        # Through format_serial, so the preview carries the prefix the real
+        # cycle writes. Without it the preview showed a serial the station
+        # never produces -- and the prefix is in the EEPROM block now.
+        "serial_text": format_serial(
+            data["NextSerial"] or 0,
+            project["SerialPrefix"] or "",
+            int(project["SerialDigits"] or 6),
+        ),
         "hw_revision": project["HwRevision"],
         "product_variant": project["ProductVariant"],
         "firmware_version": project["FirmwareVersion"],
@@ -344,6 +355,20 @@ def cmd_project_show(app: StationApp, args) -> int:
     }
     data["EepromPreview"] = eeprom.describe(context)
     data["EepromBlockHex"] = eeprom.build(context).hex().upper()
+    data["ModbusRegisters"] = [
+        {"field": name, "first": first, "last": last,
+         "offset": offset, "length": length}
+        for name, first, last, offset, length in modbus_registers(eeprom)
+    ]
+    serial_field = next(
+        (f for f in eeprom.fields
+         if f.source == "serial_text" and f.type == "ascii"), None
+    )
+    data["SerialWarnings"] = serial_width_warnings(
+        project["SerialPrefix"] or "",
+        int(project["SerialDigits"] or 6),
+        serial_field.length,
+    ) if serial_field else []
 
     if args.json:
         _emit(data, True)
@@ -356,11 +381,19 @@ def cmd_project_show(app: StationApp, args) -> int:
         print(f"  {key:<16}: {data[key]}")
     print(f"  {'EEPROM base':<16}: 0x{eeprom.base_address:04X} ({eeprom.size} bytes)")
     print(f"  {'EEPROM preview':<16}: {data['EepromBlockHex']}")
+    registers = {name: (first, last) for name, first, last, _, _
+                 in modbus_registers(eeprom)}
     for field in data["EepromPreview"]:
+        first, last = registers.get(field["name"], (None, None))
+        regs = "" if first is None else (
+            f"reg {first}" if first == last else f"reg {first}-{last}"
+        )
         print(
             f"      0x{field['offset']:04X} +{field['length']:<2} {field['name']:<18}"
-            f" {field['hex']:<20} {field['text']}"
+            f" {field['hex']:<26} {field['text']:<14} {regs}"
         )
+    for warning in data["SerialWarnings"]:
+        print(f"  note            : {warning}")
     for problem in data["Issues"]:
         print(f"  issue           : {problem}")
     return EXIT_OK

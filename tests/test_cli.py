@@ -95,7 +95,7 @@ def test_json_output_is_machine_readable(station, capsys):
     station("--json", "program", "--project", "TempSensor", "--operator", "op1")
     payload = json.loads(capsys.readouterr().out)
     assert payload["result"] == "PASS" and payload["serial_no"] == "001000"
-    assert len(payload["eeprom_hex"]) == 64
+    assert len(payload["eeprom_hex"]) == 128      # 64-byte block
 
 
 def test_exports_are_written(station, capsys, tmp_path):
@@ -111,7 +111,7 @@ def test_project_show_previews_the_eeprom_block(station, capsys):
     station("project", "show", "TempSensor")
     out = capsys.readouterr().out
     assert "serial_number" in out and "RevC" in out
-    assert "0x0000 (32 bytes)" in out
+    assert "0x0000 (64 bytes)" in out
 
 
 def test_unknown_project_is_an_error(station):

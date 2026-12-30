@@ -48,11 +48,36 @@ from .avrdude import (
     signature_matches,
     signature_name,
 )
-from .eeprom import EepromMap, map_for_project
+from .eeprom import EepromMap, map_for_project, serial_width_problems
 from .ihex import write_hex
 from .serials import SerialManager, SerialReservation
 
 log = logging.getLogger(__name__)
+
+
+def _serial_fits_its_field(project: Any) -> List[str]:
+    """The formatted serial must fill its ASCII EEPROM field exactly.
+
+    Caught here, in the pre-flight an administrator sees, rather than on a
+    programmed unit: a serial that does not fill the field is NUL-padded, and
+    the Modbus registers the firmware publishes then vary in length from one
+    unit to the next.
+    """
+    try:
+        emap = map_for_project(project)
+    except StationError:
+        return []                       # the map itself is already reported
+    field = next(
+        (f for f in emap.fields
+         if f.source == "serial_text" and f.type == "ascii"), None
+    )
+    if field is None:
+        return []                       # a binary serial has no width to match
+    return serial_width_problems(
+        project["SerialPrefix"] or "",
+        int(project["SerialDigits"] or 6),
+        field.length,
+    )
 
 
 def _firmware_problems(hex_path: Path) -> List[str]:
@@ -160,6 +185,7 @@ class ProgrammingEngine:
             problems.append(f"EEPROM map: {exc}")
         if int(project["SerialEnd"]) and int(project["SerialEnd"]) < int(project["SerialStart"]):
             problems.append("serial range end is below its start")
+        problems.extend(_serial_fits_its_field(project))
         return problems
 
     # ----------------------------------------------------------------- cycle

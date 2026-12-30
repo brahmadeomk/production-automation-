@@ -372,8 +372,63 @@ def legacy_map(
     )
 
 
+#: Layout revision written into every block. Bump it whenever an offset,
+#: length or type below changes.
+#:
+#: Without this, a unit programmed under one layout and a unit programmed
+#: under the next are indistinguishable to the firmware reading them back --
+#: and the layout becomes a published interface the moment units ship.
+MAP_VERSION = 2
+
+#: Serial field width. The station's formatted serial (prefix + zero-padded
+#: counter) must be exactly this long, so each unit occupies the same Modbus
+#: registers. See ``serial_width_problems``.
+SERIAL_FIELD_BYTES = 12
+
+#: Modbus holding register the block's first byte maps to. Each register is
+#: two bytes, so a field at byte offset N is at register BASE + N // 2. Every
+#: field below starts on an even offset so none straddles a register.
+MODBUS_BASE_REGISTER = 100
+
+
 def recommended_map() -> EepromMap:
-    """The 0..31 manufacturing block recommended by SRS section 8."""
+    """The 64-byte manufacturing block (SRS section 8).
+
+    Laid out for a sensor whose firmware republishes it as Modbus holding
+    registers from :data:`MODBUS_BASE_REGISTER`: the serial is ASCII so it
+    reads directly in a register dump, every field starts on an even byte so
+    none straddles a register, and 24 bytes are reserved because offsets are
+    expensive to move once units are in the field.
+    """
+    return EepromMap(
+        base_address=0,
+        size=64,
+        fill=0xFF,
+        fields=[
+            EepromField("map_version", 0, 2, "uint16", source="const",
+                        value=MAP_VERSION),
+            # ASCII, not uint32: the whole serial including its prefix, so a
+            # register dump shows what is printed on the label. truncate stays
+            # False -- a serial silently cut short is a mislabelled unit.
+            EepromField("serial_number", 2, SERIAL_FIELD_BYTES, "ascii",
+                        source="serial_text", truncate=False),
+            EepromField("hw_revision", 14, 4, "ascii", source="hw_revision", truncate=True),
+            EepromField("product_variant", 18, 8, "ascii", source="product_variant", truncate=True),
+            EepromField("mfg_date", 26, 4, "date_bcd", source="mfg_date"),
+            EepromField("firmware_version", 30, 8, "ascii", source="firmware_version", truncate=True),
+            # bytes 38..61 reserved for future use, left at the fill value
+            EepromField("crc", 62, 2, "crc16", source="crc", crc_from=0, crc_to=62),
+        ],
+    )
+
+
+def manufacturing_map_v1() -> EepromMap:
+    """The original 32-byte block, kept so units already programmed under it
+    can still be decoded.
+
+    Not offered for new projects. A unit written before ``map_version`` existed
+    has 0xFF in its first two bytes, which is how firmware tells it apart.
+    """
     return EepromMap(
         base_address=0,
         size=32,
@@ -388,6 +443,64 @@ def recommended_map() -> EepromMap:
             EepromField("crc", 30, 2, "crc16", source="crc", crc_from=0, crc_to=30),
         ],
     )
+
+
+def modbus_registers(emap: EepromMap, *, base: int = MODBUS_BASE_REGISTER):
+    """Where each field lands in the holding-register map.
+
+    Returns ``(name, first_register, last_register, byte_offset, length)`` per
+    field, so the firmware's register table and this block cannot drift apart
+    silently -- the station can print it and a firmware author can diff it.
+    """
+    rows = []
+    for field in sorted(emap.fields, key=lambda f: f.offset):
+        first = base + field.offset // 2
+        last = base + (field.offset + field.length - 1) // 2
+        rows.append((field.name, first, last, field.offset, field.length))
+    return rows
+
+
+def _serial_width(prefix: str, digits: int) -> int:
+    return len(prefix or "") + max(int(digits), 1)
+
+
+def serial_width_problems(prefix: str, digits: int,
+                          field_bytes: int = SERIAL_FIELD_BYTES) -> list:
+    """Blocking: a serial too long for its field.
+
+    This one stops production, because it cannot be written at all -- the
+    encoder refuses rather than truncate, since a truncated serial means the
+    EEPROM and the printed label disagree about which unit this is.
+    """
+    width = _serial_width(prefix, digits)
+    if width > field_bytes:
+        return [
+            f"serial is {width} characters but the EEPROM field holds "
+            f"{field_bytes}: shorten the prefix or reduce the digits"
+        ]
+    return []
+
+
+def serial_width_warnings(prefix: str, digits: int,
+                          field_bytes: int = SERIAL_FIELD_BYTES) -> list:
+    """Advisory: a serial that does not fill its field.
+
+    Deliberately NOT a blocking problem. A short serial is NUL-padded and the
+    unit is still correctly identified, so halting a production line over it
+    would cost more than it saves. But the register contents then vary in
+    length between units, which breaks a fixed-width Modbus contract, so an
+    administrator should see it where it is fixed: in the project settings.
+    """
+    width = _serial_width(prefix, digits)
+    if width >= field_bytes:
+        return []
+    digits = max(int(digits), 1)
+    return [
+        f"serial is {width} characters and the EEPROM field holds {field_bytes}, "
+        f"so it will be padded with NULs. For a fixed-width Modbus register, "
+        f"use a {field_bytes - digits}-character prefix, or "
+        f"{field_bytes - len(prefix or '')} digits"
+    ]
 
 
 def map_for_project(project: Any) -> EepromMap:
