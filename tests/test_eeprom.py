@@ -301,3 +301,42 @@ def test_project_preflight_blocks_only_an_unwritable_serial(db, config, firmware
     db.execute("UPDATE Projects SET SerialPrefix = ? WHERE ProjectId = ?",
                ("ACME", project_id))
     assert engine.validate_project(db.get_project(project_id)) == []
+
+
+# -------------------------------------------- generated firmware artefacts
+def test_the_committed_c_header_matches_the_live_map(tmp_path):
+    """The header is what the sensor firmware compiles against. If it drifts
+    from the station's map, the firmware reads the wrong offsets and nothing
+    reports it -- the values simply come out wrong."""
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(root / "tools"))
+    import eeprom_map_header
+
+    committed = root / "docs" / "eeprom_map.h"
+    assert committed.is_file(), "docs/eeprom_map.h is missing"
+
+    regenerated = eeprom_map_header.build(tmp_path / "eeprom_map.h")
+    assert regenerated.read_text() == committed.read_text(), (
+        "docs/eeprom_map.h is out of date -- run "
+        "python3 tools/eeprom_map_header.py docs/eeprom_map.h"
+    )
+
+
+def test_the_header_struct_covers_the_whole_block():
+    """A gap would silently shift every field after it."""
+    from pathlib import Path
+
+    from progstation.core.eeprom import recommended_map
+
+    header = (Path(__file__).resolve().parent.parent
+              / "docs" / "eeprom_map.h").read_text()
+    emap = recommended_map()
+    assert f"#define MFG_BLOCK_LEN          {emap.size}u" in header
+    for field in emap.fields:
+        name = field.name.upper()
+        assert f"#define MFG_{name}_OFFSET".ljust(38) + f"0x{field.offset:04X}u" \
+            in header, f"{field.name} offset missing or wrong in the header"
+    assert "_Static_assert" in header, "no compile-time size check"

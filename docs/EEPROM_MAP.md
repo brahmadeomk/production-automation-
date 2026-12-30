@@ -69,7 +69,29 @@ unit this is.
 
 ---
 
-## 3. Reading it from firmware
+## 3. The map as a picture and a header
+
+Both are generated from `recommended_map()`, so neither can drift from the
+station's own layout:
+
+```bash
+python3 tools/eeprom_map_png.py    docs/screenshots/eeprom-map.png
+python3 tools/eeprom_map_header.py docs/eeprom_map.h
+```
+
+![EEPROM manufacturing block](screenshots/eeprom-map.png)
+
+`docs/eeprom_map.h` is what the sensor firmware should compile against rather
+than transcribing offsets by hand. It carries every offset, length and
+register as a `#define`, a `mfg_block_t` struct that maps straight over the
+block, and a compile-time assertion that the struct is exactly 64 bytes — so
+a compiler that inserts padding fails the build instead of misreading every
+field after the first.
+
+A test regenerates the header and compares it with the committed copy, so a
+change to the map that is not propagated fails the suite.
+
+## 4. Reading it from firmware
 
 ```c
 #define MFG_BLOCK_ADDR   0x0000
@@ -92,7 +114,7 @@ SCADA screen is worse than a blank one.
 
 ---
 
-## 4. v1 units already in the field
+## 5. v1 units already in the field
 
 Units programmed before this layout carry the 32-byte v1 block, where the
 serial is a **uint32 at 0x0000**, not ASCII, and there is no `map_version` —
@@ -109,13 +131,15 @@ unprogrammed one reads 0xFFFF.
 
 ---
 
-## 5. Changing this map
+## 6. Changing this map
 
 1. Edit `recommended_map()` and bump `MAP_VERSION`.
 2. Update the table in section 1 and the register numbers.
-3. Run the tests — `tests/test_eeprom.py` pins the offsets, the register
-   numbers and the even-alignment rule, and will fail on an accidental change.
-4. Tell whoever owns the sensor firmware. The register map is their interface.
+3. Regenerate the picture and the header (section 3).
+4. Run the tests — `tests/test_eeprom.py` pins the offsets, the register
+   numbers, the even-alignment rule and the generated header, and will fail
+   on an accidental change.
+5. Tell whoever owns the sensor firmware. The register map is their interface.
 
 Never reuse a `map_version` for a different layout. A field unit cannot be
 asked which one it has.
