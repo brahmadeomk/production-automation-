@@ -1,4 +1,4 @@
-## EEPROM manufacturing block and Modbus register map
+## EEPROM manufacturing block
 
 ### RPi Sensor Programming & Manufacturing Traceability Station
 
@@ -105,13 +105,22 @@ eeprom_read_block(&block, (const void *)MFG_BLOCK_ADDR, MFG_BLOCK_LEN);
 
 /* Verify before trusting any field: an unprogrammed or part-written block
    must not be published as if it were real. */
-if (block.map_version != MFG_MAP_VERSION) {
+if (MFG_MAP_VERSION_GET(&block) != MFG_MAP_VERSION) {
     /* 0xFFFF: never programmed. Anything else: a layout this build
        does not know. Either way, do not publish the fields. */
 }
 
-/* Then the CRC: poly 0x1021, init 0xFFFF, over block offsets 0..61. */
+/* Then the CRC: poly 0x1021, init 0xFFFF, over block offsets 0..61.
+   MFG_CRC_GET(&block) is the stored value to compare against. */
 ```
+
+> **Integer fields are big-endian and must be read through their `_GET`
+> macro.** The station writes `map_version` 2 as `00 02`. An AVR is
+> little-endian, so reading those bytes as a native `uint16_t` yields
+> `0x0200` and rejects every valid unit. The struct therefore declares
+> integer fields as byte arrays, and a test compiles the header against a
+> real station-written block and checks each field decodes — because an
+> earlier version of this header got exactly this wrong.
 
 Check the CRC before publishing anything. A block that fails it should read as
 empty rather than as plausible-but-wrong data — a wrong serial on a SCADA
@@ -119,7 +128,29 @@ screen is worse than a blank one.
 
 ---
 
-## 5. v1 units already in the field
+## 5. `firmware_version` is a manufacturing record, not a measurement
+
+The station writes whatever the project's **Firmware version** field says. It
+is typed in Settings; the station cannot read a version out of an Intel HEX
+file, because there is nothing in one to read.
+
+So this field asserts *what the operator said was loaded*, not what the
+firmware reports about itself. If the firmware also exposes its own version,
+the two are independent and will disagree the moment the `.hex` is updated
+without the project being updated with it.
+
+Whoever changes the firmware owns both halves:
+
+1. Point the project at the new `.hex`.
+2. Set **Firmware version** to match what that build reports.
+3. Program one board and read the block back to confirm.
+
+A mismatch is not detectable by the station, and it is not detectable from the
+block alone — it looks like valid data. It surfaces only when someone compares
+the block against the running firmware, which is usually during a failure
+investigation, when a wrong answer costs the most.
+
+## 6. v1 units already in the field
 
 Units programmed before this layout carry the 32-byte v1 block **at EEPROM 0**,
 where the serial is a uint32, not ASCII, and there is no `map_version` — its
@@ -136,7 +167,7 @@ v1 or unprogrammed unit reads 0xFFFF there.
 
 ---
 
-## 6. Changing this map
+## 7. Changing this map
 
 1. Edit `recommended_map()` and bump `MAP_VERSION`.
 2. Update the table in section 1 and the register numbers.

@@ -62,7 +62,7 @@
  */
 
 typedef struct {
-    uint16_t map_version;                 /* +0, EEPROM 100, uint16 */
+    uint8_t  map_version[2];              /* +0, EEPROM 100, uint16 */
     char     serial_number[12];           /* +2, EEPROM 102, ascii */
     char     hw_revision[4];              /* +14, EEPROM 114, ascii */
     char     product_variant[8];          /* +18, EEPROM 118, ascii */
@@ -71,6 +71,16 @@ typedef struct {
     uint8_t  reserved_26[24];   /* 0x0026, 0xFF fill */
     uint8_t  crc[2];                      /* +62, EEPROM 162, crc16 */
 } mfg_block_t;   /* 64 bytes, read straight over the block */
+
+/* Integer fields are big-endian byte arrays, so they are read through these
+ * rather than as native integers: this MCU is little-endian, and reading the
+ * station's bytes as a uint16_t byte-swaps them -- map_version 2 would come
+ * back as 0x0200 and every valid unit would be rejected.
+ */
+/* map_version: 2-byte big-endian */
+#define MFG_MAP_VERSION_GET(b) ((uint16_t)(((uint16_t)(b)->map_version[0] << 8) | (b)->map_version[1]))
+/* crc: 2-byte big-endian */
+#define MFG_CRC_GET(b) ((uint16_t)(((uint16_t)(b)->crc[0] << 8) | (b)->crc[1]))
 
 /* The struct must be exactly the block, with no padding inserted. Every
  * field is even-aligned and even-length so this holds, but a compiler that

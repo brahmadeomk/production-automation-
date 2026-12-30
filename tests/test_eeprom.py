@@ -353,3 +353,93 @@ def test_the_header_struct_covers_the_whole_block():
         assert f"#define MFG_{name}_ABS".ljust(38) + f"{absolute}u" \
             in header, f"{field.name} absolute address missing or wrong"
     assert "_Static_assert" in header, "no compile-time size check"
+
+
+def test_firmware_decodes_a_real_block_through_the_header(tmp_path):
+    """Compile the generated header against bytes the station actually wrote
+    and check every field comes back right.
+
+    This exists because it did not. The header declared map_version as a
+    native uint16_t; an AVR is little-endian, so the station's big-endian
+    0x00 0x02 read back as 0x0200 and the example in EEPROM_MAP.md rejected
+    every valid unit. A firmware author found it, not this suite.
+    """
+    import shutil
+    import subprocess
+    from datetime import date
+    from pathlib import Path
+
+    import pytest as _pytest
+
+    if shutil.which("gcc") is None:
+        _pytest.skip("no C compiler")
+
+    from progstation.core.eeprom import MAP_VERSION, recommended_map
+
+    block = recommended_map().build({
+        "serial": 1, "serial_text": "ACME00000001", "hw_revision": "RevC",
+        "product_variant": "NT-130", "firmware_version": "1.4.0",
+        "mfg_date": date(2026, 12, 30),
+    })
+    literal = ", ".join(f"0x{b:02X}" for b in block)
+
+    source = tmp_path / "decode.c"
+    source.write_text(f"""
+#include "eeprom_map.h"
+#include <stdio.h>
+#include <string.h>
+
+static const unsigned char raw[MFG_BLOCK_LEN] = {{{literal}}};
+
+int main(void) {{
+    mfg_block_t b;
+    memcpy(&b, raw, MFG_BLOCK_LEN);
+    printf("version=%u\\n", (unsigned)MFG_MAP_VERSION_GET(&b));
+    printf("serial=%.12s\\n", b.serial_number);
+    printf("hw=%.4s\\n", b.hw_revision);
+    printf("variant=%.6s\\n", b.product_variant);
+    printf("fw=%.5s\\n", b.firmware_version);
+    printf("date=%02X%02X%02X%02X\\n", b.mfg_date[0], b.mfg_date[1],
+           b.mfg_date[2], b.mfg_date[3]);
+    printf("crc=%04X\\n", (unsigned)MFG_CRC_GET(&b));
+    return 0;
+}}
+""")
+    binary = tmp_path / "decode"
+    headers = Path(__file__).resolve().parent.parent / "docs"
+    subprocess.run(
+        ["gcc", "-std=c99", "-Wall", "-Wextra", "-Werror",
+         f"-I{headers}", "-o", str(binary), str(source)],
+        check=True, capture_output=True, text=True,
+    )
+    out = dict(
+        line.split("=", 1)
+        for line in subprocess.run([str(binary)], check=True, capture_output=True,
+                                   text=True).stdout.strip().splitlines()
+    )
+
+    assert int(out["version"]) == MAP_VERSION, (
+        f"map_version decoded as {out['version']}, not {MAP_VERSION} -- the "
+        f"header is reading the station's big-endian bytes as a native int"
+    )
+    assert out["serial"] == "ACME00000001"
+    assert out["hw"] == "RevC"
+    assert out["variant"] == "NT-130"
+    assert out["fw"] == "1.4.0"
+    assert out["date"] == "20261230"
+    assert int(out["crc"], 16) == int.from_bytes(block[-2:], "big")
+
+
+def test_the_header_declares_no_native_multibyte_integers():
+    """A uint16_t or uint32_t member would byte-swap the station's
+    big-endian values on a little-endian MCU."""
+    from pathlib import Path
+
+    header = (Path(__file__).resolve().parent.parent
+              / "docs" / "eeprom_map.h").read_text()
+    struct = header[header.index("typedef struct"):header.index("} mfg_block_t")]
+    for banned in ("uint16_t ", "uint32_t ", "int16_t ", "int32_t "):
+        assert banned not in struct, (
+            f"struct declares a native {banned.strip()} member; big-endian "
+            f"fields must be byte arrays read through their _GET macro"
+        )

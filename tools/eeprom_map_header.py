@@ -61,6 +61,12 @@ TEMPLATE = """/* EEPROM manufacturing block, written by the programming station.
 typedef struct {{
 {members}}} mfg_block_t;   /* {size} bytes, read straight over the block */
 
+/* Integer fields are big-endian byte arrays, so they are read through these
+ * rather than as native integers: this MCU is little-endian, and reading the
+ * station's bytes as a uint16_t byte-swaps them -- map_version 2 would come
+ * back as 0x0200 and every valid unit would be rejected.
+ */
+{getters}
 /* The struct must be exactly the block, with no padding inserted. Every
  * field is even-aligned and even-length so this holds, but a compiler that
  * disagrees would misread every field after the first -- fail the build
@@ -82,14 +88,20 @@ typedef char mfg_block_size_check[
 #endif /* MFG_BLOCK_H */
 """
 
-C_TYPE = {"uint16": "uint16_t", "uint32": "uint32_t", "uint8": "uint8_t"}
+#: Types the station writes as big-endian integers. They are declared as byte
+#: arrays, never as uint16_t/uint32_t: an AVR is little-endian, so reading the
+#: station's big-endian bytes through a native integer gives a byte-swapped
+#: value. map_version 2 reads back as 0x0200 and every valid unit is rejected.
+#: A getter macro per field does the decode explicitly instead.
+INTEGER_TYPES = {"uint8": 1, "uint16": 2, "uint32": 4,
+                 "crc8": 1, "crc16": 2, "checksum8": 1}
 
 
 def build(destination: Path) -> Path:
     emap = recommended_map()
     fields = sorted(emap.fields, key=lambda f: f.offset)
 
-    defines, members, cursor = [], [], 0
+    defines, members, getters, cursor = [], [], [], 0
     for field in fields:
         if field.offset > cursor:
             gap = field.offset - cursor
@@ -105,14 +117,25 @@ def build(destination: Path) -> Path:
             + f"{absolute}u     /* 0x{absolute:04X} */\n"
             + f"#define MFG_{name}_LEN".ljust(38) + f"{field.length}u\n"
         )
-        if field.type in C_TYPE:
-            ctype, decl = C_TYPE[field.type], field.name
-        else:
-            ctype, decl = "char" if field.type == "ascii" else "uint8_t", \
-                          f"{field.name}[{field.length}]"
+        ctype = "char" if field.type == "ascii" else "uint8_t"
+        decl = f"{field.name}[{field.length}]"
         comment = (f"/* +{field.offset}, EEPROM {absolute}"
                    f", {field.type} */")
         members.append(f"    {ctype:<8} {decl};".ljust(42) + comment + "\n")
+
+        if field.type in INTEGER_TYPES:
+            width = INTEGER_TYPES[field.type]
+            parts = " | ".join(
+                f"((uint{max(width * 8, 16)}_t)(b)->{field.name}[{i}] "
+                f"<< {8 * (width - 1 - i)})" if width - 1 - i else
+                f"(b)->{field.name}[{i}]"
+                for i in range(width)
+            )
+            getters.append(
+                f"/* {field.name}: {width}-byte big-endian */\n"
+                f"#define MFG_{name}_GET(b) "
+                f"((uint{max(width * 8, 16)}_t)({parts}))\n"
+            )
         cursor = field.offset + field.length
 
     if cursor < emap.size:
@@ -125,6 +148,7 @@ def build(destination: Path) -> Path:
         version=MAP_VERSION, size=emap.size, base=emap.base_address,
         last=emap.base_address + emap.size - 1,
         defines="".join(defines), members="".join(members),
+        getters="".join(getters),
         crc_to=crc.offset - 1, serial_len=serial.length, v1_size=32,
     )
     destination.parent.mkdir(parents=True, exist_ok=True)
