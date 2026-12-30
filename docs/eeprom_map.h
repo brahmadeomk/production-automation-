@@ -4,9 +4,13 @@
  * Regenerate when the station's map changes; the station is the source of
  * truth for these offsets.
  *
- * Layout version 2. Block is 64 bytes at EEPROM 0x0000,
- * republished as Modbus holding registers 100-131.
- * Every field starts on an even byte, so none straddles a register.
+ * Layout version 2. Block is 64 bytes at EEPROM address
+ * 100 (0x0064), i.e. 100..163. Everything below 100 is
+ * yours.
+ *
+ * Every field starts on an even byte and has an even length, so none
+ * straddles a 16-bit register. How the block is exposed over Modbus is this
+ * firmware's decision; the station defines only the bytes and addresses.
  */
 #ifndef MFG_BLOCK_H
 #define MFG_BLOCK_H
@@ -14,41 +18,42 @@
 #include <stdint.h>
 
 #define MFG_MAP_VERSION        2u
-#define MFG_BLOCK_ADDR         0x0000u
+#define MFG_BLOCK_ADDR         100u     /* 0x0064 */
 #define MFG_BLOCK_LEN          64u
-#define MFG_MODBUS_BASE_REG    100u
 
-/* field offsets, lengths and holding registers */
-#define MFG_MAP_VERSION_OFFSET        0x0000u
+/* Offsets are relative to MFG_BLOCK_ADDR; the ABS form is the EEPROM
+ * address to read at.
+ */
+#define MFG_MAP_VERSION_OFFSET        0u
+#define MFG_MAP_VERSION_ABS           100u     /* 0x0064 */
 #define MFG_MAP_VERSION_LEN           2u
-#define MFG_MAP_VERSION_REG           100u
-#define MFG_SERIAL_NUMBER_OFFSET      0x0002u
+#define MFG_SERIAL_NUMBER_OFFSET      2u
+#define MFG_SERIAL_NUMBER_ABS         102u     /* 0x0066 */
 #define MFG_SERIAL_NUMBER_LEN         12u
-#define MFG_SERIAL_NUMBER_REG         101u   /* .. 106 */
-#define MFG_HW_REVISION_OFFSET        0x000Eu
+#define MFG_HW_REVISION_OFFSET        14u
+#define MFG_HW_REVISION_ABS           114u     /* 0x0072 */
 #define MFG_HW_REVISION_LEN           4u
-#define MFG_HW_REVISION_REG           107u   /* .. 108 */
-#define MFG_PRODUCT_VARIANT_OFFSET    0x0012u
+#define MFG_PRODUCT_VARIANT_OFFSET    18u
+#define MFG_PRODUCT_VARIANT_ABS       118u     /* 0x0076 */
 #define MFG_PRODUCT_VARIANT_LEN       8u
-#define MFG_PRODUCT_VARIANT_REG       109u   /* .. 112 */
-#define MFG_MFG_DATE_OFFSET           0x001Au
+#define MFG_MFG_DATE_OFFSET           26u
+#define MFG_MFG_DATE_ABS              126u     /* 0x007E */
 #define MFG_MFG_DATE_LEN              4u
-#define MFG_MFG_DATE_REG              113u   /* .. 114 */
-#define MFG_FIRMWARE_VERSION_OFFSET   0x001Eu
+#define MFG_FIRMWARE_VERSION_OFFSET   30u
+#define MFG_FIRMWARE_VERSION_ABS      130u     /* 0x0082 */
 #define MFG_FIRMWARE_VERSION_LEN      8u
-#define MFG_FIRMWARE_VERSION_REG      115u   /* .. 118 */
-#define MFG_CRC_OFFSET                0x003Eu
+#define MFG_CRC_OFFSET                62u
+#define MFG_CRC_ABS                   162u     /* 0x00A2 */
 #define MFG_CRC_LEN                   2u
-#define MFG_CRC_REG                   131u
 
 /* CRC-16/CCITT: poly 0x1021, init 0xFFFF, big-endian, over bytes
- * 0x0000..0x003D inclusive. Verify before publishing any register:
+ * block offsets 0..61 inclusive. Verify before publishing any value:
  * a block that fails should read as empty, not as plausible-but-wrong data.
  */
 #define MFG_CRC_POLY           0x1021u
 #define MFG_CRC_INIT           0xFFFFu
-#define MFG_CRC_FIRST_BYTE     0x0000u
-#define MFG_CRC_LAST_BYTE      0x003Du
+#define MFG_CRC_FIRST_BYTE     0u
+#define MFG_CRC_LAST_BYTE      61u
 
 /* ASCII fields are NUL-padded when the value is shorter than the field.
  * serial_number is intended to fill its 12 bytes exactly; a station
@@ -57,14 +62,14 @@
  */
 
 typedef struct {
-    uint16_t map_version;                 /* 0x0000, reg 100, uint16 */
-    char     serial_number[12];           /* 0x0002, reg 101-106, ascii */
-    char     hw_revision[4];              /* 0x000E, reg 107-108, ascii */
-    char     product_variant[8];          /* 0x0012, reg 109-112, ascii */
-    uint8_t  mfg_date[4];                 /* 0x001A, reg 113-114, date_bcd */
-    char     firmware_version[8];         /* 0x001E, reg 115-118, ascii */
+    uint16_t map_version;                 /* +0, EEPROM 100, uint16 */
+    char     serial_number[12];           /* +2, EEPROM 102, ascii */
+    char     hw_revision[4];              /* +14, EEPROM 114, ascii */
+    char     product_variant[8];          /* +18, EEPROM 118, ascii */
+    uint8_t  mfg_date[4];                 /* +26, EEPROM 126, date_bcd */
+    char     firmware_version[8];         /* +30, EEPROM 130, ascii */
     uint8_t  reserved_26[24];   /* 0x0026, 0xFF fill */
-    uint8_t  crc[2];                      /* 0x003E, reg 131, crc16 */
+    uint8_t  crc[2];                      /* +62, EEPROM 162, crc16 */
 } mfg_block_t;   /* 64 bytes, read straight over the block */
 
 /* The struct must be exactly the block, with no padding inserted. Every
@@ -80,8 +85,8 @@ typedef char mfg_block_size_check[
     (sizeof(mfg_block_t) == MFG_BLOCK_LEN) ? 1 : -1];
 #endif
 
-/* A unit programmed before this layout existed (v1: 32-byte block,
- * uint32 serial at 0x0000, no version word) does NOT match this struct.
+/* A unit programmed before this layout existed (v1: 32-byte block at
+ * EEPROM 0, uint32 serial, no version word) does NOT match this struct.
  * Check version first: v2 reads 2, unprogrammed reads 0xFFFF.
  */
 

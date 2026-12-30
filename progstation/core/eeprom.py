@@ -385,23 +385,28 @@ MAP_VERSION = 2
 #: registers. See ``serial_width_problems``.
 SERIAL_FIELD_BYTES = 12
 
-#: Modbus holding register the block's first byte maps to. Each register is
-#: two bytes, so a field at byte offset N is at register BASE + N // 2. Every
-#: field below starts on an even offset so none straddles a register.
-MODBUS_BASE_REGISTER = 100
+#: EEPROM address the block is written at. Bytes below this belong to the
+#: sensor firmware.
+#:
+#: How the firmware then exposes the block over Modbus is the firmware's
+#: business, not the station's: it owns the register map. The station only
+#: guarantees the bytes and their addresses. Every field starts on an even
+#: offset and has an even length, so a firmware that maps the block to
+#: 16-bit registers never has a value straddling one.
+BLOCK_BASE_ADDRESS = 100
 
 
 def recommended_map() -> EepromMap:
     """The 64-byte manufacturing block (SRS section 8).
 
-    Laid out for a sensor whose firmware republishes it as Modbus holding
-    registers from :data:`MODBUS_BASE_REGISTER`: the serial is ASCII so it
-    reads directly in a register dump, every field starts on an even byte so
-    none straddles a register, and 24 bytes are reserved because offsets are
+    Written at :data:`BLOCK_BASE_ADDRESS`, leaving everything below it to the
+    sensor firmware. The serial is ASCII so it reads as text wherever the
+    firmware republishes it, every field starts on an even byte so none
+    straddles a 16-bit register, and 24 bytes are reserved because offsets are
     expensive to move once units are in the field.
     """
     return EepromMap(
-        base_address=0,
+        base_address=BLOCK_BASE_ADDRESS,
         size=64,
         fill=0xFF,
         fields=[
@@ -443,21 +448,6 @@ def manufacturing_map_v1() -> EepromMap:
             EepromField("crc", 30, 2, "crc16", source="crc", crc_from=0, crc_to=30),
         ],
     )
-
-
-def modbus_registers(emap: EepromMap, *, base: int = MODBUS_BASE_REGISTER):
-    """Where each field lands in the holding-register map.
-
-    Returns ``(name, first_register, last_register, byte_offset, length)`` per
-    field, so the firmware's register table and this block cannot drift apart
-    silently -- the station can print it and a firmware author can diff it.
-    """
-    rows = []
-    for field in sorted(emap.fields, key=lambda f: f.offset):
-        first = base + field.offset // 2
-        last = base + (field.offset + field.length - 1) // 2
-        rows.append((field.name, first, last, field.offset, field.length))
-    return rows
 
 
 def _serial_width(prefix: str, digits: int) -> int:

@@ -14,31 +14,34 @@ this page.
 
 ---
 
-## 1. Layout (v2, 64 bytes at EEPROM 0x0000)
+## 1. Layout (v2, 64 bytes at EEPROM 100)
 
-| Field | Offset | Len | Type | Modbus reg | Notes |
+The block is written at **EEPROM address 100 (0x0064)** and spans **100–163**.
+Everything below 100 belongs to the sensor firmware; the station never touches
+it.
+
+| Field | EEPROM addr | Offset | Len | Type | Notes |
 |---|---|---|---|---|---|
-| `map_version` | 0x0000 | 2 | uint16 BE | 100 | Currently 2. `0xFFFF` means a v1 unit |
-| `serial_number` | 0x0002 | 12 | ASCII | 101–106 | Prefix + counter, exactly as printed on the label |
-| `hw_revision` | 0x000E | 4 | ASCII | 107–108 | NUL-padded |
-| `product_variant` | 0x0012 | 8 | ASCII | 109–112 | NUL-padded |
-| `mfg_date` | 0x001A | 4 | packed BCD | 113–114 | `YYYYMMDD`, e.g. `20 26 12 30` |
-| `firmware_version` | 0x001E | 8 | ASCII | 115–118 | NUL-padded |
-| *reserved* | 0x0026 | 24 | `0xFF` | 119–130 | Unwritten. Do not assume a value |
-| `crc` | 0x003E | 2 | CRC-16/CCITT BE | 131 | Over bytes 0x0000–0x003D |
+| `map_version` | 100 (0x0064) | +0 | 2 | uint16 BE | Currently 2. `0xFFFF` means unprogrammed |
+| `serial_number` | 102 (0x0066) | +2 | 12 | ASCII | Prefix + counter, exactly as printed on the label |
+| `hw_revision` | 114 (0x0072) | +14 | 4 | ASCII | NUL-padded |
+| `product_variant` | 118 (0x0076) | +18 | 8 | ASCII | NUL-padded |
+| `mfg_date` | 126 (0x007E) | +26 | 4 | packed BCD | `YYYYMMDD`, e.g. `20 26 12 30` |
+| `firmware_version` | 130 (0x0082) | +30 | 8 | ASCII | NUL-padded |
+| *reserved* | 138 (0x008A) | +38 | 24 | `0xFF` | Unwritten. Do not assume a value |
+| `crc` | 162 (0x00A2) | +62 | 2 | CRC-16/CCITT BE | Over block offsets +0…+61 |
 
-Block occupies **registers 100–131** (32 registers). The base is
-`MODBUS_BASE_REGISTER` in `eeprom.py`; a field at byte offset *N* is at register
-`100 + N // 2`.
+**The Modbus register map is the firmware's, not the station's.** The station
+defines the bytes and their EEPROM addresses and nothing more — publishing a
+register map from here would be a second source of truth that nothing keeps in
+step with the firmware. A test asserts the station exposes no register map.
 
-Everything above is **even-aligned by design**: every field starts on an even
-byte and has an even length, so no value straddles a register boundary and the
-firmware never has to reassemble one from two reads.
+What the station does guarantee, so the firmware can map the block to 16-bit
+registers without special cases: **every field starts on an even offset and
+has an even length**, so no value straddles a register boundary.
 
-Bytes beyond 0x003F are untouched by the station and are the firmware's to use.
-An ATmega328P has 1024 bytes of EEPROM, so 960 remain.
-
----
+Bytes beyond 163 are untouched and are the firmware's to use. An ATmega328P
+has 1024 bytes of EEPROM, so 100 below the block and 860 above it remain.
 
 ## 2. Serial number format
 
@@ -82,11 +85,12 @@ python3 tools/eeprom_map_header.py docs/eeprom_map.h
 ![EEPROM manufacturing block](screenshots/eeprom-map.png)
 
 `docs/eeprom_map.h` is what the sensor firmware should compile against rather
-than transcribing offsets by hand. It carries every offset, length and
-register as a `#define`, a `mfg_block_t` struct that maps straight over the
-block, and a compile-time assertion that the struct is exactly 64 bytes — so
-a compiler that inserts padding fails the build instead of misreading every
-field after the first.
+than transcribing offsets by hand. For each field it gives `_OFFSET` (within
+the block), `_ABS` (the EEPROM address to read at) and `_LEN`, plus a
+`mfg_block_t` struct that maps straight over the block and a compile-time
+assertion that the struct is exactly 64 bytes — so a compiler that inserts
+padding fails the build instead of misreading every field after the first.
+It compiles clean under c99 and c11.
 
 A test regenerates the header and compares it with the committed copy, so a
 change to the map that is not propagated fails the suite.
@@ -94,36 +98,37 @@ change to the map that is not propagated fails the suite.
 ## 4. Reading it from firmware
 
 ```c
-#define MFG_BLOCK_ADDR   0x0000
-#define MFG_BLOCK_LEN    64
-#define MFG_MAP_VERSION  2
+#include "eeprom_map.h"      /* generated; do not retype the offsets */
+
+mfg_block_t block;
+eeprom_read_block(&block, (const void *)MFG_BLOCK_ADDR, MFG_BLOCK_LEN);
 
 /* Verify before trusting any field: an unprogrammed or part-written block
    must not be published as if it were real. */
-uint16_t version = eeprom_read_word((uint16_t *)MFG_BLOCK_ADDR);
-if (version != MFG_MAP_VERSION) {
-    /* 0xFFFF: never programmed, or a v1 unit (uint32 serial at 0x0000). */
+if (block.map_version != MFG_MAP_VERSION) {
+    /* 0xFFFF: never programmed. Anything else: a layout this build
+       does not know. Either way, do not publish the fields. */
 }
 
-/* CRC-16/CCITT, poly 0x1021, init 0xFFFF, over bytes 0..61. */
+/* Then the CRC: poly 0x1021, init 0xFFFF, over block offsets 0..61. */
 ```
 
-Check the CRC before publishing any register. A block that fails it should
-read as empty rather than as plausible-but-wrong data — a wrong serial on a
-SCADA screen is worse than a blank one.
+Check the CRC before publishing anything. A block that fails it should read as
+empty rather than as plausible-but-wrong data — a wrong serial on a SCADA
+screen is worse than a blank one.
 
 ---
 
 ## 5. v1 units already in the field
 
-Units programmed before this layout carry the 32-byte v1 block, where the
-serial is a **uint32 at 0x0000**, not ASCII, and there is no `map_version` —
-its first two bytes are part of the serial.
+Units programmed before this layout carry the 32-byte v1 block **at EEPROM 0**,
+where the serial is a uint32, not ASCII, and there is no `map_version` — its
+first two bytes are part of the serial. It does not overlap this block at all,
+so a v2 unit simply reads 0xFF across the old region.
 
 `manufacturing_map_v1()` keeps that layout so those units can still be decoded.
-Firmware distinguishes them by the version word: a v2 block reads 2, a v1 block
-reads the top half of its serial number (0x0000 for low serials), and an
-unprogrammed one reads 0xFFFF.
+Firmware distinguishes them by reading address 100: a v2 unit reads 2, and a
+v1 or unprogrammed unit reads 0xFFFF there.
 
 > One unit, serial `000001`, was programmed under v1 during commissioning. It
 > does not carry the 12-character serial and its EEPROM does not match this

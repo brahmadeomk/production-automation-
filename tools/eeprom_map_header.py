@@ -13,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from progstation.core.eeprom import (  # noqa: E402
-    MAP_VERSION, MODBUS_BASE_REGISTER, modbus_registers, recommended_map,
+    MAP_VERSION, recommended_map,
 )
 
 TEMPLATE = """/* EEPROM manufacturing block, written by the programming station.
@@ -22,9 +22,13 @@ TEMPLATE = """/* EEPROM manufacturing block, written by the programming station.
  * Regenerate when the station's map changes; the station is the source of
  * truth for these offsets.
  *
- * Layout version {version}. Block is {size} bytes at EEPROM 0x{base:04X},
- * republished as Modbus holding registers {reg_first}-{reg_last}.
- * Every field starts on an even byte, so none straddles a register.
+ * Layout version {version}. Block is {size} bytes at EEPROM address
+ * {base} (0x{base:04X}), i.e. {base}..{last}. Everything below {base} is
+ * yours.
+ *
+ * Every field starts on an even byte and has an even length, so none
+ * straddles a 16-bit register. How the block is exposed over Modbus is this
+ * firmware's decision; the station defines only the bytes and addresses.
  */
 #ifndef MFG_BLOCK_H
 #define MFG_BLOCK_H
@@ -32,20 +36,21 @@ TEMPLATE = """/* EEPROM manufacturing block, written by the programming station.
 #include <stdint.h>
 
 #define MFG_MAP_VERSION        {version}u
-#define MFG_BLOCK_ADDR         0x{base:04X}u
+#define MFG_BLOCK_ADDR         {base}u     /* 0x{base:04X} */
 #define MFG_BLOCK_LEN          {size}u
-#define MFG_MODBUS_BASE_REG    {reg_first}u
 
-/* field offsets, lengths and holding registers */
+/* Offsets are relative to MFG_BLOCK_ADDR; the ABS form is the EEPROM
+ * address to read at.
+ */
 {defines}
 /* CRC-16/CCITT: poly 0x1021, init 0xFFFF, big-endian, over bytes
- * 0x0000..0x{crc_to:04X} inclusive. Verify before publishing any register:
+ * block offsets 0..{crc_to} inclusive. Verify before publishing any value:
  * a block that fails should read as empty, not as plausible-but-wrong data.
  */
 #define MFG_CRC_POLY           0x1021u
 #define MFG_CRC_INIT           0xFFFFu
-#define MFG_CRC_FIRST_BYTE     0x0000u
-#define MFG_CRC_LAST_BYTE      0x{crc_to:04X}u
+#define MFG_CRC_FIRST_BYTE     0u
+#define MFG_CRC_LAST_BYTE      {crc_to}u
 
 /* ASCII fields are NUL-padded when the value is shorter than the field.
  * serial_number is intended to fill its {serial_len} bytes exactly; a station
@@ -69,8 +74,8 @@ typedef char mfg_block_size_check[
     (sizeof(mfg_block_t) == MFG_BLOCK_LEN) ? 1 : -1];
 #endif
 
-/* A unit programmed before this layout existed (v1: {v1_size}-byte block,
- * uint32 serial at 0x0000, no version word) does NOT match this struct.
+/* A unit programmed before this layout existed (v1: {v1_size}-byte block at
+ * EEPROM 0, uint32 serial, no version word) does NOT match this struct.
  * Check version first: v2 reads {version}, unprogrammed reads 0xFFFF.
  */
 
@@ -83,7 +88,6 @@ C_TYPE = {"uint16": "uint16_t", "uint32": "uint32_t", "uint8": "uint8_t"}
 def build(destination: Path) -> Path:
     emap = recommended_map()
     fields = sorted(emap.fields, key=lambda f: f.offset)
-    registers = {n: (f, l) for n, f, l, _, _ in modbus_registers(emap)}
 
     defines, members, cursor = [], [], 0
     for field in fields:
@@ -93,23 +97,21 @@ def build(destination: Path) -> Path:
                            f"   /* 0x{cursor:04X}, 0xFF fill */\n")
             cursor = field.offset
         name = field.name.upper()
-        first, last = registers[field.name]
+        absolute = emap.base_address + field.offset
         defines.append(
             f"#define MFG_{name}_OFFSET".ljust(38)
-            + f"0x{field.offset:04X}u\n"
+            + f"{field.offset}u\n"
+            + f"#define MFG_{name}_ABS".ljust(38)
+            + f"{absolute}u     /* 0x{absolute:04X} */\n"
             + f"#define MFG_{name}_LEN".ljust(38) + f"{field.length}u\n"
-            + f"#define MFG_{name}_REG".ljust(38)
-            + f"{first}u" + (f"   /* .. {last} */" if last != first else "")
-            + "\n"
         )
         if field.type in C_TYPE:
             ctype, decl = C_TYPE[field.type], field.name
         else:
             ctype, decl = "char" if field.type == "ascii" else "uint8_t", \
                           f"{field.name}[{field.length}]"
-        comment = f"/* 0x{field.offset:04X}, reg {first}" + \
-                  (f"-{last}" if last != first else "") + \
-                  f", {field.type} */"
+        comment = (f"/* +{field.offset}, EEPROM {absolute}"
+                   f", {field.type} */")
         members.append(f"    {ctype:<8} {decl};".ljust(42) + comment + "\n")
         cursor = field.offset + field.length
 
@@ -121,8 +123,7 @@ def build(destination: Path) -> Path:
     serial = next(f for f in fields if f.name == "serial_number")
     text = TEMPLATE.format(
         version=MAP_VERSION, size=emap.size, base=emap.base_address,
-        reg_first=MODBUS_BASE_REGISTER,
-        reg_last=MODBUS_BASE_REGISTER + emap.size // 2 - 1,
+        last=emap.base_address + emap.size - 1,
         defines="".join(defines), members="".join(members),
         crc_to=crc.offset - 1, serial_len=serial.length, v1_size=32,
     )

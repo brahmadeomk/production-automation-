@@ -24,7 +24,7 @@ from . import APP_NAME, __version__
 from .app import StationApp, configure_logging
 from .config import StationConfig, load_config
 from .core.eeprom import (
-    EepromMap, legacy_map, map_for_project, modbus_registers, recommended_map,
+    EepromMap, legacy_map, map_for_project, recommended_map,
     serial_width_warnings,
 )
 from .core.serials import format_serial
@@ -355,11 +355,6 @@ def cmd_project_show(app: StationApp, args) -> int:
     }
     data["EepromPreview"] = eeprom.describe(context)
     data["EepromBlockHex"] = eeprom.build(context).hex().upper()
-    data["ModbusRegisters"] = [
-        {"field": name, "first": first, "last": last,
-         "offset": offset, "length": length}
-        for name, first, last, offset, length in modbus_registers(eeprom)
-    ]
     serial_field = next(
         (f for f in eeprom.fields
          if f.source == "serial_text" and f.type == "ascii"), None
@@ -379,18 +374,14 @@ def cmd_project_show(app: StationApp, args) -> int:
         "SerialEnd", "SerialDigits", "NextSerial", "Active",
     ):
         print(f"  {key:<16}: {data[key]}")
-    print(f"  {'EEPROM base':<16}: 0x{eeprom.base_address:04X} ({eeprom.size} bytes)")
+    print(f"  {'EEPROM base':<16}: {eeprom.base_address} "
+          f"(0x{eeprom.base_address:04X}), {eeprom.size} bytes")
     print(f"  {'EEPROM preview':<16}: {data['EepromBlockHex']}")
-    registers = {name: (first, last) for name, first, last, _, _
-                 in modbus_registers(eeprom)}
     for field in data["EepromPreview"]:
-        first, last = registers.get(field["name"], (None, None))
-        regs = "" if first is None else (
-            f"reg {first}" if first == last else f"reg {first}-{last}"
-        )
+        # Absolute EEPROM address, which is what firmware reads at.
         print(
             f"      0x{field['offset']:04X} +{field['length']:<2} {field['name']:<18}"
-            f" {field['hex']:<26} {field['text']:<14} {regs}"
+            f" {field['hex']:<26} {field['text']}"
         )
     for warning in data["SerialWarnings"]:
         print(f"  note            : {warning}")

@@ -160,7 +160,7 @@ def test_describe_is_human_readable():
     fields = {f["name"]: f for f in recommended_map().describe(CONTEXT)}
     assert fields["serial_number"]["text"] == "ACME00001234"
     assert fields["mfg_date"]["text"] == "2026-08-24"
-    assert fields["hw_revision"]["offset"] == 14
+    assert fields["hw_revision"]["offset"] == 114   # absolute: base 100 + 14
 
 
 # ------------------------------------------- 12-char ASCII serial, Modbus map
@@ -203,18 +203,27 @@ def test_no_field_straddles_a_modbus_register():
         )
 
 
-def test_register_map_starts_at_one_hundred():
-    from progstation.core.eeprom import modbus_registers, recommended_map
+def test_the_block_is_written_at_eeprom_100():
+    """Bytes below 100 belong to the sensor firmware."""
+    from progstation.core.eeprom import BLOCK_BASE_ADDRESS, recommended_map
 
-    rows = {name: (first, last) for name, first, last, _, _ in
-            modbus_registers(recommended_map())}
-    assert rows["map_version"] == (100, 100)
-    assert rows["serial_number"] == (101, 106)      # 12 bytes = 6 registers
-    assert rows["hw_revision"] == (107, 108)
-    assert rows["product_variant"] == (109, 112)
-    assert rows["mfg_date"] == (113, 114)
-    assert rows["firmware_version"] == (115, 118)
-    assert rows["crc"] == (131, 131)                # block ends at register 131
+    emap = recommended_map()
+    assert BLOCK_BASE_ADDRESS == 100
+    assert emap.base_address == 100
+    # describe() reports absolute addresses, which is what firmware reads at.
+    described = {f["name"]: f["offset"] for f in emap.describe(CONTEXT)}
+    assert described["map_version"] == 100
+    assert described["serial_number"] == 102
+    assert described["crc"] == 162
+
+
+def test_the_station_does_not_define_a_register_map():
+    """The Modbus register map belongs to the sensor firmware. Publishing one
+    from here would be a second source of truth that nothing keeps in step."""
+    import progstation.core.eeprom as eeprom
+
+    assert not hasattr(eeprom, "MODBUS_BASE_REGISTER")
+    assert not hasattr(eeprom, "modbus_registers")
 
 
 def test_block_is_64_bytes_with_room_reserved():
@@ -335,8 +344,12 @@ def test_the_header_struct_covers_the_whole_block():
               / "docs" / "eeprom_map.h").read_text()
     emap = recommended_map()
     assert f"#define MFG_BLOCK_LEN          {emap.size}u" in header
+    assert f"#define MFG_BLOCK_ADDR         {emap.base_address}u" in header
     for field in emap.fields:
         name = field.name.upper()
-        assert f"#define MFG_{name}_OFFSET".ljust(38) + f"0x{field.offset:04X}u" \
+        absolute = emap.base_address + field.offset
+        assert f"#define MFG_{name}_OFFSET".ljust(38) + f"{field.offset}u" \
             in header, f"{field.name} offset missing or wrong in the header"
+        assert f"#define MFG_{name}_ABS".ljust(38) + f"{absolute}u" \
+            in header, f"{field.name} absolute address missing or wrong"
     assert "_Static_assert" in header, "no compile-time size check"

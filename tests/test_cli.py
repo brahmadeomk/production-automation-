@@ -111,7 +111,7 @@ def test_project_show_previews_the_eeprom_block(station, capsys):
     station("project", "show", "TempSensor")
     out = capsys.readouterr().out
     assert "serial_number" in out and "RevC" in out
-    assert "0x0000 (64 bytes)" in out
+    assert "100 (0x0064), 64 bytes" in out
 
 
 def test_unknown_project_is_an_error(station):
