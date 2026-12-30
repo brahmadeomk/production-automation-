@@ -812,7 +812,7 @@ class ProjectDialog(QtWidgets.QDialog):
 
         self.hw_revision = TouchLineEdit(placeholder="RevC")
         self.variant = TouchLineEdit(placeholder="NT-130")
-        self.firmware_version = TouchLineEdit(placeholder="1.4.0")
+        self.firmware_version = TouchLineEdit(placeholder="2")
         self.fuse_low = TouchLineEdit(placeholder="0xFF (optional)")
         self.fuse_high = TouchLineEdit(placeholder="0xD9 (optional)")
         self.fuse_extended = TouchLineEdit(placeholder="0xFD (optional)")
