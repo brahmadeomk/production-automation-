@@ -811,7 +811,7 @@ class ProjectDialog(QtWidgets.QDialog):
         hex_row.addWidget(browse)
 
         self.hw_revision = TouchLineEdit(placeholder="RevC")
-        self.variant = TouchLineEdit(placeholder="TS-100")
+        self.variant = TouchLineEdit(placeholder="NT-130")
         self.firmware_version = TouchLineEdit(placeholder="1.4.0")
         self.fuse_low = TouchLineEdit(placeholder="0xFF (optional)")
         self.fuse_high = TouchLineEdit(placeholder="0xD9 (optional)")

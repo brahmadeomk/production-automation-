@@ -49,7 +49,7 @@ pip install -e ".[dev,gui]"
 progstation --simulate init
 progstation --simulate project add --name TempSensor --mcu atmega328p \
     --hex firmware/temp-sensor-1.4.0.hex --recommended-map \
-    --signature 0x1e950f --hw-revision RevC --variant TS-100 \
+    --signature 0x1e950f --hw-revision RevC --variant NT-130 \
     --firmware-version 1.4.0 --serial-start 1000
 progstation --simulate program --project TempSensor --operator op1
 progstation --simulate report --period daily
