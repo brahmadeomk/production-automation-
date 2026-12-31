@@ -50,6 +50,7 @@ from .avrdude import (
     signature_name,
 )
 from .eeprom import EepromMap, map_for_project, serial_width_problems
+from .fuses import fuse_problems, fuse_warnings
 from .ihex import write_hex
 from .serials import SerialManager, SerialReservation
 
@@ -191,6 +192,10 @@ class ProgrammingEngine:
         if int(project["SerialEnd"]) and int(project["SerialEnd"]) < int(project["SerialStart"]):
             problems.append("serial range end is below its start")
         problems.extend(_serial_fits_its_field(project))
+        problems.extend(fuse_problems(
+            project["FuseLow"], project["FuseHigh"], project["FuseExtended"],
+            isp_hz=int(self.config.avrdude.baudrate or 200_000),
+        ))
         disagreement = signature_disagreement(
             project["MCU"] or "", project["Signature"] or ""
         )
@@ -347,6 +352,19 @@ class ProgrammingEngine:
         keys = ("FuseLow", "FuseHigh", "FuseExtended", "LockByte")
         if not any(project[k] for k in keys):
             return
+        # Checked again here, not only at validation: a project edited while
+        # the station is running would otherwise reach the chip unchecked,
+        # and a fuse write cannot be undone over ISP.
+        unsafe = fuse_problems(
+            project["FuseLow"], project["FuseHigh"], project["FuseExtended"],
+            isp_hz=int(self.config.avrdude.baudrate or 200_000),
+        )
+        if unsafe:
+            raise ConfigurationError(
+                "refusing to write fuses that would make the part unreachable: "
+                + unsafe[0],
+                detail="\n".join(unsafe),
+            )
         report("fuses", "", None)
         avr_result = self.backend.write_fuses(
             project["MCU"],

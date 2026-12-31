@@ -320,17 +320,38 @@ Programming started, so the bus works — this is a marginal connection.
 
 ### 4.5 A board bricked after a fuse change
 
-Setting the clock-source fuse to an external crystal the board does not have
-disables ISP. Prevent this by proving fuse settings on a sacrificial board
-before releasing a project — see section 7 of the user manual for worked
-ATmega328P values and the recovery table.
+**Symptom: a board programs cleanly, and minutes later cannot be reached at
+all.** The station reports `E_NO_DEVICE`, "AVR device not responding". A fresh
+board still passes; the one just programmed never will again.
 
-A missing or faulty crystal is recoverable: feed a clock into XTAL1 from a
-signal generator or another MCU and ISP responds again. A programmed
-`RSTDISBL` or an unprogrammed `SPIEN` is not — those need a high-voltage
-programmer.
+That is a fuse write, not the fixture. ISP needs three things the fuses can
+take away:
 
----
+| Fuse | Effect | Recovery |
+|---|---|---|
+| SPIEN unprogrammed (hfuse bit 5 = 1) | Serial programming off | High-voltage programmer only |
+| RSTDISBL programmed (hfuse bit 7 = 0) | RESET becomes a GPIO | High-voltage programmer only |
+| A clock source the board does not have | Target has no clock, so ISP has nothing to clock against | Inject a clock on XTAL1, then reprogram normally |
+| A clock slower than 4x the ISP rate | Target cannot keep up | Lower the ISP clock, or inject a faster one |
+
+**The station now refuses the first two outright**, and refuses a clock it can
+prove is too slow. It cannot prove the third: whether a crystal is actually
+fitted and oscillating is a property of the board, not of the fuse byte, so
+that one is a warning on the project.
+
+### Recovering a board whose clock fuse points at a crystal that is not there
+
+The part is not damaged. It has no clock, and ISP cannot run without one.
+Feed it one:
+
+1. Put a square wave on **XTAL1** — 1 MHz is ample, 8 MHz is fine. A signal
+   generator, another MCU's CLKOUT, or an Arduino running a tone sketch.
+2. With that clock running, the part answers ISP normally.
+3. Rewrite the low fuse to the internal oscillator (`lfuse 0x62`) to recover
+   it, or fit the crystal the fuse expects.
+
+Prove any crystal fuse on **one** board, power-cycle it, and re-read its
+signature before running a batch. A fuse write cannot be undone over ISP.
 
 ## 5. GPIO backend problems
 
