@@ -73,6 +73,11 @@ class AvrdudeConfig:
     #: Extra ``avrdude`` flags appended verbatim to every invocation.
     extra_args: List[str] = field(default_factory=list)
     timeout_s: int = 120
+    #: Separate, much shorter limit for the signature read. A target either
+    #: answers in milliseconds or not at all, so inheriting the flash timeout
+    #: left the operator watching step 1 for two minutes before a FAIL that
+    #: was already decided.
+    signature_timeout_s: int = 10
     #: Optional extra avrdude config fragment.  Not needed on avrdude 7.x --
     #: the reset line comes from the port -- but avrdude 6.x sites can point
     #: this at a fragment carrying ``reset = <pin>;``.

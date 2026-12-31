@@ -52,6 +52,27 @@ def _lgpio_work_dir() -> str:
     return tempfile.gettempdir()
 
 
+def _import_lgpio(work_dir: Optional[str] = None):
+    """Import lgpio with its working directory pinned somewhere writable.
+
+    lgpio drops a notification FIFO (``.lgd-nfy*``) into its working
+    directory, which defaults to the *current* directory -- and it does this
+    while the module is being imported, not when a chip is opened. Importing
+    it from a directory the account cannot write raises FileNotFoundError out
+    of lgpio's own import, with a traceback that looks nothing like a GPIO
+    problem.
+
+    Every path that reaches lgpio goes through here. Setting LG_WD in the
+    backend's constructor alone was not enough: ``available_backend`` imports
+    the module to see whether it exists, which was enough to crash
+    ``progstation status`` for an account standing in /home/pi.
+    """
+    os.environ.setdefault("LG_WD", work_dir or _lgpio_work_dir())
+    import lgpio
+
+    return lgpio
+
+
 class GpioBackend:
     """Interface every backend implements."""
 
@@ -109,15 +130,7 @@ class LgpioBackend(GpioBackend):  # pragma: no cover - requires hardware
     name = "lgpio"
 
     def __init__(self, chip: int = 0, work_dir: Optional[str] = None):
-        # lgpio drops a notification FIFO (.lgd-nfy*) into its working
-        # directory, which defaults to the *current* directory.  Starting the
-        # station from a directory its service account cannot write -- a
-        # developer checkout, say -- makes gpiochip_open fail with a permission
-        # error that looks nothing like a GPIO problem.  Pin the working
-        # directory somewhere always writable instead.
-        os.environ.setdefault("LG_WD", work_dir or _lgpio_work_dir())
-
-        import lgpio
+        lgpio = _import_lgpio(work_dir)
 
         self._lgpio = lgpio
         self._handle = lgpio.gpiochip_open(chip)
@@ -194,9 +207,18 @@ def available_backend() -> str:
         return "simulated"
     for label in ("lgpio", "gpiozero"):
         try:
-            importlib.import_module(label)
+            if label == "lgpio":
+                # Through the helper: a bare import writes into the current
+                # directory and raises if it cannot.
+                _import_lgpio()
+            else:
+                importlib.import_module(label)
             return label
         except ImportError:
+            continue
+        except OSError:
+            # Present but unusable from here -- report the next candidate
+            # rather than letting status die on a driver it only looked at.
             continue
     return "unavailable"
 

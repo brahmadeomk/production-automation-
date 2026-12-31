@@ -325,3 +325,142 @@ def test_non_linuxspi_programmer_port_untouched():
     for programmer, port in (("usbasp", "usb"), ("avrisp", "/dev/ttyUSB0")):
         config = AvrdudeConfig(programmer=programmer, port=port)
         assert AvrdudeBackend(config).resolved_port() == port
+
+
+# ------------------------------------------- lgpio working directory (LG_WD)
+def test_probing_the_backend_does_not_write_into_the_current_directory(
+    tmp_path, monkeypatch
+):
+    """`progstation status` crashed on the station with FileNotFoundError.
+
+    lgpio drops its notification FIFO into the *current* directory as it is
+    imported. The station ran from /home/pi/progstation, which the service
+    account cannot write, so merely looking to see whether lgpio exists
+    killed the command. LG_WD was being set in the backend's constructor,
+    which this path never reaches.
+    """
+    import sys
+    import types
+
+    from progstation.hw import gpio
+
+    opened: list = []
+
+    def fake_lgpio_import(name):
+        # Stand in for lgpio: record where it would have written.
+        if name == "lgpio":
+            opened.append(os.environ.get("LG_WD"))
+            module = types.ModuleType("lgpio")
+            return module
+        raise ImportError(name)
+
+    monkeypatch.setattr(gpio, "gpio_hardware_present", lambda: True)
+    monkeypatch.setitem(sys.modules, "lgpio", types.ModuleType("lgpio"))
+    monkeypatch.delenv("LG_WD", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert gpio.available_backend() == "lgpio"
+    assert os.environ.get("LG_WD"), "LG_WD was not set before importing lgpio"
+    assert os.environ["LG_WD"] != str(tmp_path), (
+        "lgpio was pointed at the current directory, which is what crashed "
+        "the station"
+    )
+    assert os.access(os.environ["LG_WD"], os.W_OK)
+
+
+def test_a_failing_lgpio_does_not_kill_status(monkeypatch):
+    """Present but unusable must fall through to the next backend, not raise:
+    status is what a maintainer runs to find out what is wrong."""
+    import importlib
+
+    from progstation.hw import gpio
+
+    def explode(work_dir=None):
+        raise OSError("can't set permissions for .lgd-nfy0")
+
+    monkeypatch.setattr(gpio, "gpio_hardware_present", lambda: True)
+    monkeypatch.setattr(gpio, "_import_lgpio", explode)
+    monkeypatch.setattr(
+        importlib, "import_module",
+        lambda name: (_ for _ in ()).throw(ImportError(name)),
+    )
+    assert gpio.available_backend() == "unavailable"
+
+
+def test_the_work_dir_is_somewhere_writable():
+    from progstation.hw.gpio import _lgpio_work_dir
+
+    work_dir = _lgpio_work_dir()
+    assert os.path.isdir(work_dir)
+    assert os.access(work_dir, os.W_OK)
+
+
+# ------------------------------------------ MCU vs expected signature
+def test_a_328pb_configured_with_the_328p_signature_is_caught():
+    """The station panel showed MCU atmega328pb. A PB answers 0x1e9516, not
+    the plain P's 0x1e950f, so a project carrying the wrong one fails on a
+    signature mismatch however well the fixture is wired."""
+    from progstation.core.avrdude import signature_disagreement
+
+    problem = signature_disagreement("atmega328pb", "0x1e950f")
+    assert problem
+    assert "0x1e9516" in problem
+
+
+def test_matching_mcu_and_signature_are_quiet():
+    from progstation.core.avrdude import signature_disagreement
+
+    assert signature_disagreement("atmega328pb", "0x1e9516") == ""
+    assert signature_disagreement("atmega328p", "0x1E950F") == ""   # tolerant
+    assert signature_disagreement("atmega328p", "") == ""           # unset
+    assert signature_disagreement("", "0x1e950f") == ""
+
+
+def test_an_unknown_part_is_unchecked_not_rejected():
+    """A part the table does not know must not block a project."""
+    from progstation.core.avrdude import signature_disagreement
+
+    assert signature_disagreement("attiny1616", "0x1e9421") == ""
+
+
+def test_the_two_signature_tables_cannot_disagree():
+    """They are one table read both ways; a second hand-written copy drifted
+    the moment a part was added to only one of them."""
+    from progstation.core.avrdude import (
+        KNOWN_SIGNATURES, SIGNATURES_BY_PART, signature_for, signature_name,
+    )
+
+    assert len(SIGNATURES_BY_PART) == len(set(KNOWN_SIGNATURES.values())), (
+        "two parts share a signature, so the reverse lookup lost one"
+    )
+    for signature, part in KNOWN_SIGNATURES.items():
+        assert signature_for(part) == signature
+        assert signature_name(signature) == part
+
+
+def test_the_signature_read_has_its_own_short_timeout():
+    """A target answers in milliseconds or not at all. Inheriting the flash
+    timeout left the operator watching step 1 for two minutes."""
+    from progstation.config import AvrdudeConfig
+
+    config = AvrdudeConfig()
+    assert config.signature_timeout_s <= 30
+    assert config.signature_timeout_s < config.timeout_s
+
+
+def test_the_signature_read_uses_that_timeout():
+    from progstation.config import AvrdudeConfig
+    from progstation.core.avrdude import AvrdudeBackend, AvrdudeResult
+
+    seen = {}
+
+    def runner(command, timeout):
+        seen["timeout"] = timeout
+        return AvrdudeResult(True, 0, "0x1E 0x95 0x0F", "")
+
+    config = AvrdudeConfig(signature_timeout_s=7, timeout_s=120)
+    backend = AvrdudeBackend(config, runner=runner)
+    backend.read_signature("atmega328p")
+    assert seen["timeout"] == 7, (
+        f"signature read used {seen['timeout']}s, not the signature timeout"
+    )

@@ -824,6 +824,8 @@ If that disagrees with `xdpyinfo`, the station attached to a different display
 | Window smaller than the panel | Start with `--kiosk` (frameless, fullscreen, always on top). The systemd unit already does |
 | Right-hand tabs cut off | The layout is sized for 800x480; a narrower panel will clip. Report the resolution |
 | Exit does nothing in kiosk mode | Fixed: the prompt now embeds its keyboard. On an older build the window manager collapsed it to a sliver off the visible area |
+| `progstation status` dies with FileNotFoundError `.lgd-nfy` | Fixed. lgpio wrote its FIFO into the current directory; run from anywhere now |
+| Step 1 hangs a long time before FAIL | Fixed: the signature read has its own 10 s limit, separate from the 120 s flash timeout |
 | Station freezes when any dialog opens | A window was made frameless again. See above -- the kiosk window manager wedges children of a frameless parent |
 | Sign in accepted, programming screen never appears | The account is flagged to change its password. The change dialog now carries a keyboard; on an older build it depended on a separate window the kiosk WM mismanaged, leaving the operator stuck on it |
 

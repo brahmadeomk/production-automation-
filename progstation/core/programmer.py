@@ -45,6 +45,7 @@ from ..hw.station_io import StationIO
 from .avrdude import (
     AvrdudeBackend,
     classify_failure,
+    signature_disagreement,
     signature_matches,
     signature_name,
 )
@@ -186,6 +187,11 @@ class ProgrammingEngine:
         if int(project["SerialEnd"]) and int(project["SerialEnd"]) < int(project["SerialStart"]):
             problems.append("serial range end is below its start")
         problems.extend(_serial_fits_its_field(project))
+        disagreement = signature_disagreement(
+            project["MCU"] or "", project["Signature"] or ""
+        )
+        if disagreement:
+            problems.append(disagreement)
         return problems
 
     # ----------------------------------------------------------------- cycle

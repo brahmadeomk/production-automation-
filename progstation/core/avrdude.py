@@ -174,7 +174,10 @@ class AvrdudeBackend:
         An all-zero or all-ones signature means the ISP bus is floating -- no
         board in the fixture, or a dead target -- so it is reported as empty.
         """
-        result = self._invoke(["-U", "signature:r:-:h"], mcu=mcu)
+        result = self._invoke(
+            ["-U", "signature:r:-:h"], mcu=mcu,
+            timeout=getattr(self.config, "signature_timeout_s", 10),
+        )
         signature = ""
         # avrdude 7 prints the hex bytes on stdout for `:-:h`; older versions
         # only announce it in the banner, so accept either.
@@ -248,6 +251,36 @@ _CONFIG_FAILURE_PATTERNS = (
     ("permission denied", "avrdude is not allowed to open the SPI device or GPIO"),
     ("avrdude not found", "the avrdude executable is missing"),
 )
+
+
+#: The same table read the other way: part id -> signature. Derived rather
+#: than written out again, so the two can never disagree about a part.
+SIGNATURES_BY_PART: Dict[str, str] = {
+    name: signature for signature, name in KNOWN_SIGNATURES.items()
+}
+
+
+def signature_for(mcu: str) -> str:
+    """The expected signature for an avrdude part id, or "" if not known."""
+    return SIGNATURES_BY_PART.get((mcu or "").strip().lower(), "")
+
+
+def signature_disagreement(mcu: str, configured: str) -> str:
+    """Describe a project whose MCU and expected signature cannot both be right.
+
+    Returns "" when they agree, when either is unset, or when the part is not
+    in the table -- an unknown part is not an error, just unchecked.
+    """
+    expected = signature_for(mcu)
+    if not expected or not configured:
+        return ""
+    if signature_matches(configured, expected):
+        return ""
+    return (
+        f"expected signature {configured} is not {mcu}'s ({expected}). "
+        f"One of the two is wrong, and the board will fail on a signature "
+        f"mismatch however well it is wired"
+    )
 
 
 def classify_failure(result: "AvrdudeResult") -> Optional[str]:
