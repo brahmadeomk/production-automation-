@@ -68,6 +68,32 @@ from that.
 
 ### 2.3 Running station commands
 
+> **The panel and your SSH session reach the same hardware.** The station on
+> the panel holds the SPI bus, the RESET line and avrdude. A command you run
+> over SSH that touches them is a second owner, and when the two overlap one
+> of them fails with *"AVR device not responding"* -- the same words an empty
+> fixture produces. The overlap is invisible and gets blamed on the board.
+>
+> The station now refuses the second one by name instead. If you see
+> *"the programming hardware is already in use by pid N"*, that is this.
+
+| Safe while the panel is running | Takes the hardware |
+|---|---|
+| `status`, `identity`, `time`, `project show`, `project list` | `doctor` |
+| `history`, `report`, `trace`, `audit`, `user ...` | `program` |
+| `backup run`, `backup status` | `selftest` |
+| | `gui` |
+
+To use one from the right-hand column, stop the panel first:
+
+```bash
+sudo systemctl stop progstation-kiosk
+# ... do the work ...
+sudo systemctl start progstation-kiosk
+```
+
+
+
 Once in, station commands run as the service account, so they read and write
 the database as the station itself does. Running them as your own user, or
 under plain `sudo`, can leave root-owned files that lock the station out of

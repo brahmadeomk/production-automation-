@@ -666,6 +666,18 @@ def cmd_doctor(app: StationApp, args) -> int:
 
     from .core.avrdude import classify_failure
     from .hw.lines import line_holder, station_processes
+    from .hw.lock import HardwareBusyError, hardware_lock
+
+    # doctor does not open GPIO, but it runs avrdude -- which claims RESET
+    # and the SPI bus for as long as it runs. Probing the ISP bus while the
+    # panel is mid-cycle makes one of the two fail on a good board, so take
+    # the same lock the station holds.
+    try:
+        probe_lock = hardware_lock(app.config.data_dir, what="progstation doctor")
+        probe_lock.__enter__()
+    except HardwareBusyError as exc:
+        print(f"cannot probe the ISP bus: {exc}", file=sys.stderr)
+        return EXIT_FAIL
 
     # Who holds RESET. avrdude reports "device not responding" whether the
     # target is absent or the station simply cannot drive the line, and the
@@ -747,6 +759,8 @@ def cmd_doctor(app: StationApp, args) -> int:
                 print("                   MISO/MOSI orientation and the level shifter")
                 print(f"  avrdude said   : {result.tail(4)}")
         report.append(entry)
+
+    probe_lock.__exit__(None, None, None)
 
     if args.json:
         _emit(report, True)

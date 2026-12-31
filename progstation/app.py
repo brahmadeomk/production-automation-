@@ -7,6 +7,7 @@ about which database, backend and pin map are in use.
 from __future__ import annotations
 
 import logging
+import sys
 import logging.handlers
 from pathlib import Path
 from typing import Optional
@@ -95,6 +96,19 @@ class StationApp:
             extra_dirs=[self.config.reports.export_dir, self.config.log_dir],
             station_id=self.config.station_id,
         )
+        # Held for as long as this process owns the hardware. A second copy
+        # -- the service on the panel plus a command run over SSH -- would
+        # otherwise fight it for the SPI bus and RESET, and the loser reports
+        # a board fault.
+        self._hardware_lock = None
+        if with_io:
+            from .hw.lock import hardware_lock
+
+            self._hardware_lock = hardware_lock(
+                self.config.data_dir, what=" ".join(sys.argv)
+            )
+            self._hardware_lock.__enter__()
+
         self.clock = TimeKeeper(self.config.time)
         self.session: Optional[Session] = None
 
@@ -144,6 +158,12 @@ class StationApp:
 
     def close(self) -> None:
         self.clock.stop_scheduler()
+        if self._hardware_lock is not None:
+            try:
+                self._hardware_lock.__exit__(None, None, None)
+            except Exception:                       # pragma: no cover
+                log.exception("releasing the hardware lock failed")
+            self._hardware_lock = None
         self.backup.stop_scheduler()
         if self.io:
             self.io.close()
