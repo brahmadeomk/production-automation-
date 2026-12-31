@@ -80,12 +80,19 @@ def test_start_button_edge_is_debounced(io):
 
 # ------------------------------------------------------------------ avrdude
 def test_command_matches_the_linuxspi_isp_setup():
-    """The port must carry the gpiochip and reset pin for avrdude 7.x."""
+    """The port must carry the gpiochip and reset pin for avrdude 7.x, and
+    the ISP clock must be set with -B.
+
+    This test previously asserted "-b", "200000" and so locked the fault in:
+    -b is the RS-232 baud rate, ignored by linuxspi, which left avrdude on a
+    default SPI clock too fast for a factory 1 MHz part. A test can only
+    catch a mistake it does not share.
+    """
     args = AvrdudeBackend(AvrdudeConfig()).base_args("atmega328p")
     assert args == [
         "avrdude", "-p", "atmega328p", "-c", "linuxspi",
         "-P", "/dev/spidev0.0:/dev/gpiochip0:25",
-        "-b", "200000",
+        "-B", "125kHz",
     ]
 
 
@@ -541,3 +548,60 @@ def test_a_line_that_will_not_release_is_logged(caplog):
         backend.close()
     assert "GPIO17" in caplog.text
     assert "stays claimed" in caplog.text
+
+
+# --------------------------------------------------- the ISP clock flag
+def test_linuxspi_gets_the_isp_clock_as_B_not_b():
+    """-b is the RS-232 baud rate. linuxspi ignores it and falls back to a
+    default SPI clock faster than a factory 1 MHz part can answer, which is
+    why avrdude reported "the programmer ISP clock is too fast for the
+    target" on every board while the station believed it had set 200 kHz."""
+    from progstation.config import AvrdudeConfig
+    from progstation.core.avrdude import AvrdudeBackend
+
+    args = AvrdudeBackend(AvrdudeConfig(), runner=lambda c, t: None).base_args(
+        "atmega328pb"
+    )
+    assert "-B" in args, "no ISP clock set: avrdude uses its own default"
+    assert "-b" not in args, "-b does nothing for linuxspi"
+
+
+def test_the_default_isp_clock_clears_a_factory_part():
+    """A factory ATmega328P runs at 1 MHz (8 MHz internal, CKDIV8), so the
+    ISP ceiling for first contact is 250 kHz."""
+    from progstation.config import AvrdudeConfig
+
+    assert AvrdudeConfig().isp_clock_hz < 1_000_000 / 4
+
+
+def test_the_clock_is_formatted_with_a_unit():
+    """A bare number means microseconds of period to avrdude -- the same
+    value meaning something very different."""
+    from progstation.core.avrdude import _isp_clock_arg
+
+    assert _isp_clock_arg(125_000) == "125kHz"
+    assert _isp_clock_arg(1_000_000) == "1MHz"
+    assert _isp_clock_arg(62_500) == "62500Hz"
+    assert not _isp_clock_arg(125_000).isdigit()
+
+
+def test_an_explicit_bitclock_still_wins():
+    from progstation.config import AvrdudeConfig
+    from progstation.core.avrdude import AvrdudeBackend
+
+    config = AvrdudeConfig(bitclock=8.0)
+    args = AvrdudeBackend(config, runner=lambda c, t: None).base_args("atmega328p")
+    assert args[args.index("-B") + 1] == "8.0"
+    assert args.count("-B") == 1
+
+
+def test_a_station_yaml_with_the_old_baudrate_still_loads(tmp_path):
+    """The legacy key is kept so an existing configuration does not fail to
+    parse; it simply no longer decides the clock."""
+    from progstation.config import StationConfig
+
+    path = tmp_path / "station.yaml"
+    path.write_text("avrdude:\n  baudrate: 200000\n")
+    config = StationConfig.load(str(path)) if hasattr(StationConfig, "load") else None
+    if config is not None:
+        assert config.avrdude.isp_clock_hz

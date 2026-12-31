@@ -66,8 +66,19 @@ class AvrdudeConfig:
     gpiochip: str = "/dev/gpiochip0"
     #: BCM pin driving the target's RESET.  Kept in step with ``gpio.reset``.
     reset_gpio: int = 25
-    #: SPI clock for ISP.  Must stay below F_CPU/4 of the target; 200 kHz is safe
-    #: for a 1 MHz factory-fused AVR.
+    #: ISP clock, in Hz, passed to avrdude as ``-B``.
+    #:
+    #: Must stay below F_CPU/4 of the target. A factory ATmega328P runs on its
+    #: 8 MHz internal oscillator with CKDIV8 programmed -- 1 MHz -- so the
+    #: ceiling for first contact is 250 kHz. 125 kHz is avrdude's own
+    #: suggestion and leaves real margin.
+    #:
+    #: This used to be sent as ``-b``, which is the RS-232 baud rate and does
+    #: nothing for linuxspi: avrdude fell back to its own default SPI clock,
+    #: above the ceiling, and reported "the programmer ISP clock is too fast
+    #: for the target" on every board.
+    isp_clock_hz: int = 125000
+    #: Legacy name, kept so an existing station.yaml still loads. Unused.
     baudrate: int = 200000
     bitclock: Optional[float] = None
     #: Extra ``avrdude`` flags appended verbatim to every invocation.

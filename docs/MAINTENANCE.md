@@ -335,6 +335,39 @@ The station read a valid signature that is not the one the project expects.
 Almost always the wrong product selected or the wrong board loaded. The error
 detail names both the expected and the found signature.
 
+### `no signature` on every board, and avrdude says the ISP clock is too fast
+
+Take avrdude at its word. It prints:
+
+```
+the programmer ISP clock is too fast for the target
+   - use -B to set lower ISP clock frequency, e.g. -B 125kHz
+```
+
+**For `linuxspi` the ISP clock is `-B`. `-b` is the RS-232 baud rate and is
+ignored**, so a station configured with `-b 200000` was not running at
+200 kHz -- it was on avrdude's own default, faster than a factory part can
+answer. The station sends `-B` now:
+
+```yaml
+avrdude:
+  isp_clock_hz: 125000     # -B 125kHz
+```
+
+The ceiling is **F_CPU/4 of the target as it is now**, not as it will be once
+fused. A factory ATmega328P/PB runs at 1 MHz (8 MHz internal, CKDIV8
+programmed), so first contact must be under 250 kHz whatever crystal is on
+the board. Raise this only for parts already fused to a faster clock, and
+then per project rather than globally.
+
+Confirm what is actually being sent:
+
+```bash
+sudo -u progstation /opt/progstation/venv/bin/progstation doctor
+```
+
+The `avrdude command:` line must contain `-B`, not `-b`.
+
 ### Fails only after the part is re-seated
 
 **Symptom: the same board reprograms repeatedly while it is left in the

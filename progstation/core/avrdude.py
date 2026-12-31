@@ -80,6 +80,21 @@ class AvrdudeResult:
         return " | ".join(text[-lines:])
 
 
+def _isp_clock_arg(hz: int) -> str:
+    """Format an ISP clock for avrdude's -B, in the form it suggests itself.
+
+    avrdude 7 accepts a frequency with a unit here ("125kHz"); the bare
+    number means microseconds of period, which is the same value meaning
+    something very different.
+    """
+    hz = int(hz)
+    if hz >= 1_000_000 and hz % 1_000_000 == 0:
+        return f"{hz // 1_000_000}MHz"
+    if hz >= 1000 and hz % 1000 == 0:
+        return f"{hz // 1000}kHz"
+    return f"{hz}Hz"
+
+
 class AvrdudeBackend:
     """Thin, testable wrapper around the ``avrdude`` executable."""
 
@@ -123,10 +138,13 @@ class AvrdudeBackend:
             # pass the path with no prefix.
             args += ["-C", cfg.config_file]
         args += ["-p", mcu, "-c", cfg.programmer, "-P", self.resolved_port()]
-        if cfg.programmer == "linuxspi" and cfg.baudrate:
-            args += ["-b", str(cfg.baudrate)]
+        # -B, not -b. For linuxspi the SPI clock comes from the bit clock;
+        # -b is the RS-232 baud rate and is simply ignored, leaving avrdude on
+        # a default faster than a factory 1 MHz part can answer.
         if cfg.bitclock:
             args += ["-B", str(cfg.bitclock)]
+        elif cfg.programmer == "linuxspi" and getattr(cfg, "isp_clock_hz", 0):
+            args += ["-B", _isp_clock_arg(cfg.isp_clock_hz)]
         if cfg.disable_auto_erase:
             args.append("-D")
         args += list(cfg.extra_args)
