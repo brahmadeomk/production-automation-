@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
 from datetime import date, datetime
 from pathlib import Path
@@ -664,6 +665,33 @@ def cmd_doctor(app: StationApp, args) -> int:
         return EXIT_FAIL
 
     from .core.avrdude import classify_failure
+    from .hw.lines import line_holder, station_processes
+
+    # Who holds RESET. avrdude reports "device not responding" whether the
+    # target is absent or the station simply cannot drive the line, and the
+    # difference is invisible in its output -- so name the holder instead of
+    # inferring it from which restart happened to help.
+    reset_pin = app.config.gpio.reset
+    holder = line_holder(reset_pin, os.path.basename(app.config.avrdude.gpiochip))
+    print(f"  {'RESET line':<16}: GPIO{reset_pin}")
+    if holder is None:
+        print(f"  {'':<16}  cannot tell who holds it - install gpiod "
+              f"(`sudo apt install gpiod`) and re-run")
+    elif holder.used:
+        print(f"  {'':<16}  ** {holder.describe()} **")
+        print(f"  {'':<16}  a held line cannot be driven by avrdude: it is "
+              f"released only when that process exits")
+    else:
+        print(f"  {'':<16}  {holder.describe()}")
+
+    others = station_processes()
+    if others:
+        print(f"  {'other copies':<16}: {len(others)} other progstation "
+              f"process(es) running")
+        for line in others:
+            print(f"  {'':<16}  {line}")
+        print(f"  {'':<16}  a second copy holds the same pins as the first")
+
 
     # A station.yaml carried over from an older install can still point at an
     # avrdude fragment that no longer exists; avrdude then fails for a reason
