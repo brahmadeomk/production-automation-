@@ -740,3 +740,104 @@ def test_kiosk_login_hands_the_kiosk_flag_to_the_password_change(qt_app, auth_st
         )
     finally:
         dialog.close()
+
+
+# --------------------------------------------------- failure popup on a FAIL
+def _failure(**over):
+    from progstation.core.programmer import CycleResult
+
+    values = dict(
+        ok=False, error_code="E_NO_DEVICE",
+        error_message="no signature - the ISP bus is floating",
+        operator_hint="Seat the board in the fixture and try again.",
+        detail="avrdude: error: program enable: target doesn't answer.\n"
+               "avrdude: initialization failed, rc=-1",
+        steps=[{"step": "fixture", "label": "Checking fixture", "ok": True},
+               {"step": "signature", "label": "Reading device signature",
+                "ok": False}],
+    )
+    values.update(over)
+    return CycleResult(**values)
+
+
+def test_the_failure_popup_names_the_code_hint_and_cause(qt_app):
+    """Thirteen failures in a row told the operator nothing, because the
+    message line was wiped by the dwell timer two seconds later."""
+    from progstation.gui.main_screen import FailureDialog
+
+    dialog = FailureDialog(None, _failure())
+    try:
+        text = " ".join(
+            label.text() for label in dialog.findChildren(QtWidgets.QLabel)
+        )
+        assert "E_NO_DEVICE" in text
+        assert "Seat the board" in text
+        assert "floating" in text
+        assert "Reading device signature" in text, "the failing step is not named"
+        # avrdude's own words: the part that matters on a known-good fixture.
+        assert "target doesn't answer" in dialog.detail.toPlainText()
+    finally:
+        dialog.close()
+
+
+def test_the_popup_fits_the_panel_even_with_a_long_dump(qt_app):
+    from progstation.gui.main_screen import FailureDialog
+    from progstation.gui.style import build_stylesheet, scale_for
+
+    qt_app.setStyleSheet(build_stylesheet(scale_for(600)))
+    dialog = FailureDialog(None, _failure(detail="avrdude noise\n" * 400))
+    try:
+        dialog.show()
+        qt_app.processEvents()
+        assert dialog.minimumSizeHint().height() <= 600, (
+            f"{dialog.minimumSizeHint().height()} px tall on a 600 px panel"
+        )
+        assert dialog.minimumSizeHint().width() <= 1024
+    finally:
+        dialog.close()
+
+
+def test_the_popup_copes_with_a_failure_that_has_no_detail(qt_app):
+    """A fixture-open failure never reaches avrdude, so there is nothing to
+    quote -- the dialog must not assume there is."""
+    from progstation.gui.main_screen import FailureDialog
+
+    dialog = FailureDialog(None, _failure(
+        error_code="E_FIXTURE_OPEN", detail="", operator_hint="Close the fixture.",
+        error_message="", steps=[],
+    ))
+    try:
+        assert not hasattr(dialog, "detail")
+        text = " ".join(
+            label.text() for label in dialog.findChildren(QtWidgets.QLabel)
+        )
+        assert "E_FIXTURE_OPEN" in text and "Close the fixture." in text
+    finally:
+        dialog.close()
+
+
+def test_a_pass_shows_no_popup(qt_app, tmp_path, monkeypatch):
+    """Acknowledging every good board would stop the line."""
+    from progstation.core.programmer import CycleResult
+    from progstation.gui import main_screen as screen_module
+
+    shown = []
+    monkeypatch.setattr(screen_module.FailureDialog, "show_for",
+                        classmethod(lambda cls, parent, result: shown.append(result)))
+
+    app = _station(tmp_path)
+    try:
+        from progstation.gui.app import MainWindow
+        from progstation.security.auth import Session
+
+        window = MainWindow(app, Session(1, "admin", "A", "admin"), kiosk=False)
+        window.main_screen._on_finished(
+            CycleResult(ok=True, serial_no="000001", duration_ms=1200)
+        )
+        assert shown == [], "a PASS opened the failure dialog"
+
+        window.main_screen._on_finished(_failure())
+        assert len(shown) == 1, "a FAIL did not open the dialog"
+        assert shown[0].error_code == "E_NO_DEVICE"
+    finally:
+        app.close()

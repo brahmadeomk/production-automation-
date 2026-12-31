@@ -141,6 +141,10 @@ class CycleResult:
     error_code: str = ""
     error_message: str = ""
     operator_hint: str = ""
+    #: What the tool actually said -- avrdude's own output for the step that
+    #: failed. The operator hint says what to do; this says why, and it is the
+    #: only part worth reading when the fixture is known good.
+    detail: str = ""
     signature: str = ""
     eeprom_hex: str = ""
     log_id: Optional[int] = None
@@ -260,6 +264,7 @@ class ProgrammingEngine:
             result.error_code = exc.code
             result.error_message = str(exc)
             result.operator_hint = exc.operator_hint
+            result.detail = getattr(exc, "detail", "") or ""
             result.duration_ms = int((time.monotonic() - started) * 1000)
             if not steps or steps[-1].get("ok") is not False:
                 report(steps[-1]["step"] if steps else "fixture", str(exc), False)

@@ -60,7 +60,20 @@ continue.
 The bottom-left of the Production screen shows today's totals for the selected
 product: PASS, FAIL and yield. They update after every cycle.
 
-### 2.4 What the failure messages mean
+### 2.4 When a board fails
+
+A failure opens a window that stays until you close it. It shows:
+
+- the **error code** and what to do about it
+- **which step** failed
+- **what the programmer reported** — avrdude's own words
+
+The station does not re-arm until you close it, so a failure cannot scroll
+past unnoticed. Read the bottom box before calling maintenance: on a fixture
+that has worked before, that text is usually the only thing that identifies
+the cause.
+
+### 2.5 What the failure messages mean
 
 | Message | Code | What to do |
 |---|---|---|

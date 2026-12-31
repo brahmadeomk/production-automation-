@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional
 
 from ..core.programmer import STEPS, CycleResult
 from ..errors import StationError
-from .qt import ALIGN_CENTER, QtCore, QtWidgets
+from .qt import ALIGN_CENTER, QtCore, QtWidgets, exec_dialog
 from .widgets import Card, notify
 
 
@@ -40,6 +40,87 @@ class CycleWorker(QtCore.QThread):
             skip_fixture_check=self.skip_fixture_check,
         )
         self.finished_cycle.emit(result)
+
+
+class FailureDialog(QtWidgets.QDialog):
+    """What failed, and why, held on screen until the operator dismisses it.
+
+    A FAIL used to write its cause into the message line, which the result
+    dwell timer wiped two seconds later -- so the one piece of information
+    worth reading disappeared before it could be read, and thirteen failures
+    in a row told the operator nothing.
+
+    The hint says what to do. The detail is avrdude's own words, which is the
+    only part that helps once the fixture is known to be good.
+    """
+
+    def __init__(self, parent, result):
+        super().__init__(parent)
+        self.setWindowTitle("Programming failed")
+        self.setModal(True)
+
+        outer = QtWidgets.QHBoxLayout(self)
+        outer.addStretch(1)
+        column = QtWidgets.QWidget()
+        column.setMaximumWidth(720)
+        outer.addWidget(column, 0)
+        outer.addStretch(1)
+
+        layout = QtWidgets.QVBoxLayout(column)
+        layout.setSpacing(8)
+
+        banner = QtWidgets.QLabel(f"FAIL   {result.error_code}")
+        banner.setObjectName("StatusFail")
+        banner.setAlignment(ALIGN_CENTER)
+        layout.addWidget(banner)
+
+        if result.operator_hint:
+            hint = QtWidgets.QLabel(result.operator_hint)
+            hint.setObjectName("Title")
+            hint.setWordWrap(True)
+            hint.setAlignment(ALIGN_CENTER)
+            layout.addWidget(hint)
+
+        if result.error_message:
+            message = QtWidgets.QLabel(result.error_message)
+            message.setWordWrap(True)
+            layout.addWidget(message)
+
+        failed = next(
+            (s for s in reversed(result.steps or []) if s.get("ok") is False), None
+        )
+        if failed:
+            step = QtWidgets.QLabel(
+                f"Failed at step: {failed.get('label') or failed.get('step')}"
+            )
+            step.setObjectName("Subtle")
+            step.setWordWrap(True)
+            layout.addWidget(step)
+
+        if result.detail:
+            caption = QtWidgets.QLabel("What the programmer reported")
+            caption.setObjectName("Subtle")
+            layout.addWidget(caption)
+            self.detail = QtWidgets.QPlainTextEdit(result.detail.strip())
+            self.detail.setReadOnly(True)
+            # Capped so a long avrdude dump cannot push the button off a
+            # 600 px panel; it scrolls instead.
+            self.detail.setMaximumHeight(170)
+            layout.addWidget(self.detail, 1)
+
+        close = QtWidgets.QPushButton("Close")
+        close.setObjectName("Primary")
+        close.clicked.connect(self.accept)
+        close.setDefault(True)
+        layout.addWidget(close)
+
+    @classmethod
+    def show_for(cls, parent, result) -> None:
+        dialog = cls(parent, result)
+        screen = QtWidgets.QApplication.primaryScreen()
+        if screen is not None:
+            dialog.setMaximumSize(screen.availableGeometry().size())
+        exec_dialog(dialog)
 
 
 class MainScreen(QtWidgets.QWidget):
@@ -259,6 +340,14 @@ class MainScreen(QtWidgets.QWidget):
             self._update_serial(project)
             self._update_counters(project)
         self.counters_changed.emit()
+
+        if not result.ok:
+            # Shown before the dwell timer is armed, and the station re-arms
+            # only once it is dismissed: a failure an operator never saw is a
+            # failure they will repeat.
+            FailureDialog.show_for(self, result)
+            self._ready_again()
+            return
 
         QtCore.QTimer.singleShot(
             int(self.app.config.result_dwell_s * 1000), self._ready_again

@@ -47,6 +47,7 @@ def test_the_sweep_actually_finds_the_dialogs():
         "progstation.gui.admin_screen.UserDialog",
         "progstation.gui.admin_screen.ProjectDialog",
         "progstation.gui.admin_screen.WifiPasswordDialog",
+        "progstation.gui.main_screen.FailureDialog",
     }
     missing = expected - names
     assert not missing, f"the sweep stopped seeing {sorted(missing)}"
@@ -65,6 +66,17 @@ def _build(cls, auth, app_stub):
         return cls(None, app_stub, "admin")
     if name == "ProjectDialog":
         return cls(None, app_stub, None, "admin")
+    if name == "FailureDialog":
+        from progstation.core.programmer import CycleResult
+
+        return cls(None, CycleResult(
+            ok=False, error_code="E_NO_DEVICE",
+            error_message="no signature - ISP bus is floating",
+            operator_hint="Seat the board in the fixture.",
+            detail="avrdude: error: program enable: target doesn't answer",
+            steps=[{"step": "signature", "label": "Reading device signature",
+                    "ok": False}],
+        ))
     if name == "WifiPasswordDialog":
         from progstation.hw.wifi import Network
 
