@@ -23,6 +23,7 @@ from typing import Any, List, Optional
 from . import APP_NAME, __version__
 from .app import StationApp, configure_logging
 from .config import StationConfig, load_config
+from .core.fuses import fuse_warnings
 from .core.eeprom import (
     EepromMap, legacy_map, map_for_project, recommended_map,
     serial_width_warnings,
@@ -374,6 +375,22 @@ def cmd_project_show(app: StationApp, args) -> int:
         "SerialEnd", "SerialDigits", "NextSerial", "Active",
     ):
         print(f"  {key:<16}: {data[key]}")
+
+    # Fuses were missing from this listing, which made "are any fuses set?"
+    # unanswerable from the one command a maintainer reaches for. They are
+    # also the only thing here that can make a part unreachable, so they are
+    # printed whether set or not: blank is an answer.
+    for key, caption in (
+        ("FuseLow", "Fuse low"), ("FuseHigh", "Fuse high"),
+        ("FuseExtended", "Fuse ext"), ("LockByte", "Lock byte"),
+    ):
+        value = data.get(key) or ""
+        print(f"  {caption:<16}: {value or '(not set, left untouched)'}")
+    for warning in fuse_warnings(
+        data.get("FuseLow"), data.get("FuseHigh"),
+        isp_hz=int(app.config.avrdude.baudrate or 200_000),
+    ):
+        print(f"  note            : {warning}")
     print(f"  {'EEPROM base':<16}: {eeprom.base_address} "
           f"(0x{eeprom.base_address:04X}), {eeprom.size} bytes")
     print(f"  {'EEPROM preview':<16}: {data['EepromBlockHex']}")
