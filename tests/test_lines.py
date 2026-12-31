@@ -38,6 +38,55 @@ def test_a_free_line_says_so(monkeypatch):
     assert "free" in holder.describe()
 
 
+def test_a_row_with_no_consumer_is_not_reported_as_one(monkeypatch):
+    """An earlier version took the third field, which on a row with no
+    consumer is the direction -- so a held line read as "held by output",
+    a holder that does not exist."""
+    _with_gpioinfo(monkeypatch, (
+        "gpiochip0 - 54 lines:\n"
+        "\tline  25:  unnamed  output  active-low [used]\n"
+    ))
+    holder = line_holder(25)
+    assert holder.used
+    assert holder.consumer == ""
+    assert "output" not in holder.describe()
+    assert "not named" in holder.describe()
+    assert "lsof" in holder.describe()
+
+
+def test_the_v2_consumer_syntax_is_read(monkeypatch):
+    """libgpiod v2 writes consumer="name" instead of a positional field."""
+    _with_gpioinfo(monkeypatch, (
+        "gpiochip0 - 54 lines:\n"
+        "\tline  25: \"GPIO25\"  output consumer=\"avrdude\"\n"
+    ))
+    assert line_holder(25).consumer == "avrdude"
+
+
+def test_the_kiosk_launcher_is_not_a_second_station(monkeypatch, tmp_path):
+    """xinit carries "progstation gui" in its own command line and was
+    reported as a second copy. It is the same station, and a false second
+    copy sends a maintainer hunting a process that is not there."""
+    import glob
+
+    proc = tmp_path / "proc"
+    for pid, argv in {
+        14162: ["xinit", "/home/progstation/.xinitrc", "--", "/usr/bin/X", ":1",
+                "/opt/progstation/venv/bin/progstation", "gui", "--kiosk"],
+        14190: ["/opt/progstation/venv/bin/python3",
+                "/opt/progstation/venv/bin/progstation", "gui", "--kiosk"],
+    }.items():
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / "cmdline").write_bytes(
+            ("\x00".join(argv) + "\x00").encode()
+        )
+    monkeypatch.setattr(glob, "glob",
+                        lambda pattern: [str(p) for p in sorted(proc.iterdir())])
+    found = station_processes()
+    assert len(found) == 1, found
+    assert "14190" in found[0]
+
+
 def test_the_station_holding_reset_is_visible(monkeypatch):
     """The case that cost days: the station itself holding the line avrdude
     needs, which looks exactly like an empty fixture."""
@@ -89,6 +138,5 @@ def test_doctor_itself_is_not_reported_as_a_second_station(monkeypatch, tmp_path
 
 def test_describe_is_readable():
     assert "free" in LineHolder("gpiochip0", 25).describe()
-    assert "unnamed consumer" in LineHolder(
-        "gpiochip0", 25, used=True
-    ).describe()
+    unnamed = LineHolder("gpiochip0", 25, used=True).describe()
+    assert "not named" in unnamed and "lsof" in unnamed
