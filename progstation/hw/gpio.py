@@ -156,7 +156,11 @@ class LgpioBackend(GpioBackend):  # pragma: no cover - requires hardware
             try:
                 self._lgpio.gpio_free(self._handle, pin)
             except Exception:
-                pass
+                # Logged, not swallowed: a line that stays claimed is held
+                # until this process exits, and if it is one avrdude needs
+                # the symptom is a target that never answers again.
+                log.warning("could not release GPIO%s; it stays claimed "
+                            "until the station restarts", pin, exc_info=True)
         try:
             self._lgpio.gpiochip_close(self._handle)
         except Exception:
@@ -236,7 +240,8 @@ def _probe(backend: GpioBackend, pin: int) -> None:
 
 
 def create_backend(
-    name: str = "auto", chip: int = 0, *, probe_pin: int = 25
+    name: str = "auto", chip: int = 0, *, probe_pin: int = 17,
+    reset_pin: Optional[int] = None,
 ) -> GpioBackend:
     """Instantiate a GPIO backend.
 
@@ -246,6 +251,17 @@ def create_backend(
     simulating -- a simulated station would report PASS without programming
     anything, which is far worse than refusing to start.
     """
+    # Never prove the backend on the target's RESET line. The probe claims a
+    # pin, and a claim that is not released -- close() swallows a failed free
+    # -- leaves avrdude unable to request RESET from the same gpiochip, so it
+    # cannot halt the target and every board reads as "not responding" until
+    # the station process is restarted. This defaulted to 25, which is RESET.
+    if reset_pin is not None and probe_pin == reset_pin:
+        raise ValueError(
+            f"refusing to probe GPIO{probe_pin}: it is the target's RESET "
+            f"line, and claiming it would stop avrdude driving it"
+        )
+
     name = (name or "auto").lower()
     if name == "simulated":
         return SimulatedBackend()

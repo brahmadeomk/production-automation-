@@ -464,3 +464,80 @@ def test_the_signature_read_uses_that_timeout():
     assert seen["timeout"] == 7, (
         f"signature read used {seen['timeout']}s, not the signature timeout"
     )
+
+
+# ------------------------------------- the probe must never touch RESET
+def test_the_backend_probe_refuses_the_reset_line():
+    """The probe claims a pin to prove the backend works. Claiming RESET
+    stops avrdude requesting it from the same gpiochip, so it cannot halt the
+    target: every board then reads as "not responding" until the station
+    process is restarted, which is exactly how this showed up on the floor.
+    """
+    from progstation.hw.gpio import create_backend
+
+    with pytest.raises(ValueError, match="RESET"):
+        create_backend("simulated", 0, probe_pin=25, reset_pin=25)
+
+
+def test_the_probe_defaults_away_from_the_usual_reset_pin():
+    """GPIO25 is the station's RESET in the shipped pin map, and was the
+    probe's default."""
+    import inspect
+
+    from progstation.hw.gpio import create_backend
+    from progstation.config import GpioConfig
+
+    default = inspect.signature(create_backend).parameters["probe_pin"].default
+    assert default != GpioConfig().reset, (
+        "the backend probe defaults to the RESET pin"
+    )
+
+
+def test_station_io_probes_a_pin_it_owns(monkeypatch):
+    """Proved on the LED it drives anyway, not on a line the programmer needs."""
+    from progstation.config import GpioConfig
+    from progstation.hw import station_io as io_module
+
+    seen = {}
+
+    def fake_create(name, chip, *, probe_pin=None, reset_pin=None):
+        seen.update(probe_pin=probe_pin, reset_pin=reset_pin)
+        from progstation.hw.gpio import SimulatedBackend
+
+        return SimulatedBackend()
+
+    monkeypatch.setattr(io_module, "create_backend", fake_create)
+    config = GpioConfig()
+    io_module.StationIO(config)
+
+    assert seen["probe_pin"] == config.green_led
+    assert seen["reset_pin"] == config.reset
+    assert seen["probe_pin"] != config.reset
+
+
+def test_a_line_that_will_not_release_is_logged(caplog):
+    """close() used to swallow it. A line that stays claimed is held until the
+    process exits, and if it is one avrdude needs, the target never answers
+    again -- with nothing in the log to say why."""
+    import logging
+
+    from progstation.hw.gpio import LgpioBackend
+
+    backend = LgpioBackend.__new__(LgpioBackend)
+    backend._claimed = {17: "output"}
+    backend._handle = 0
+
+    class Stubborn:
+        @staticmethod
+        def gpio_free(handle, pin):
+            raise OSError("line busy")
+
+        @staticmethod
+        def gpiochip_close(handle):
+            return 0
+
+    backend._lgpio = Stubborn()
+    with caplog.at_level(logging.WARNING):
+        backend.close()
+    assert "GPIO17" in caplog.text
+    assert "stays claimed" in caplog.text

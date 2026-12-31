@@ -21,7 +21,13 @@ log = logging.getLogger(__name__)
 class StationIO:
     def __init__(self, config: Optional[GpioConfig] = None, *, backend: Optional[GpioBackend] = None):
         self.config = config or GpioConfig()
-        self.backend = backend or create_backend(self.config.backend, self.config.chip)
+        self.backend = backend or create_backend(
+            self.config.backend, self.config.chip,
+            # Proved on a pin the station owns and drives anyway. Never on
+            # RESET: see create_backend.
+            probe_pin=self.config.green_led,
+            reset_pin=self.config.reset,
+        )
         self._button_watcher: Optional[EdgeWatcher] = None
         self._fixture_watcher: Optional[EdgeWatcher] = None
         self._blink_stop = threading.Event()
