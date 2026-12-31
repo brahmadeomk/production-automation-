@@ -264,3 +264,121 @@ def test_existing_but_unreadable_firmware_is_caught(engine, project, tmp_path, m
     monkeypatch.setattr(programmer_module.os, "access", lambda p, mode: False)
     problems = programmer_module._firmware_problems(Path(project["HexPath"]))
     assert problems and "not readable by this account" in problems[0]
+
+
+# ------------------------------------------- contact settling on re-seating
+class _FlakyContact:
+    """A backend whose first N signature reads fail, as a re-seated part does."""
+
+    def __init__(self, inner, failures: int):
+        self._inner = inner
+        self._failures = failures
+        self.attempts = 0
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def read_signature(self, mcu):
+        from progstation.core.avrdude import AvrdudeResult
+
+        self.attempts += 1
+        if self.attempts <= self._failures:
+            return AvrdudeResult(
+                False, 1, "",
+                "avrdude error: AVR device not responding\n"
+                "avrdude error: initialization failed, rc=-2"
+            ), ""
+        return self._inner.read_signature(mcu)
+
+
+def test_a_part_that_needs_a_moment_to_settle_still_passes(db, config, project):
+    """Same board reprograms fine while left in the fixture, and fails when
+    lifted out and put back. That is contact, not the part: the first read
+    after re-seating can fail on a board that is present and good."""
+    from progstation.core.avrdude import SimulatedAvrdude
+    from progstation.core.programmer import ProgrammingEngine
+
+    config.avrdude.signature_retries = 2
+    config.avrdude.contact_settle_ms = 0        # keep the test quick
+    backend = _FlakyContact(SimulatedAvrdude(), failures=1)
+    engine = ProgrammingEngine(db, config, backend, io=None)
+
+    result = engine.run_cycle(project, "op1", skip_fixture_check=True)
+    assert result.ok, result.error_message
+    assert backend.attempts == 2
+
+
+def test_the_retry_is_reported_not_absorbed(db, config, project):
+    """A board needing three goes is a board whose contact is marginal. The
+    count is the only warning before it starts failing outright."""
+    from progstation.core.avrdude import SimulatedAvrdude
+    from progstation.core.programmer import ProgrammingEngine
+
+    config.avrdude.signature_retries = 2
+    config.avrdude.contact_settle_ms = 0
+    engine = ProgrammingEngine(
+        db, config, _FlakyContact(SimulatedAvrdude(), failures=2), io=None
+    )
+    result = engine.run_cycle(project, "op1", skip_fixture_check=True)
+    assert result.ok
+    messages = " ".join(s.get("message", "") for s in result.steps)
+    assert "attempt 3" in messages, messages
+
+
+def test_retries_are_bounded(db, config, project):
+    """An empty fixture must still fail promptly, not three times over."""
+    from progstation.core.avrdude import SimulatedAvrdude
+    from progstation.core.programmer import ProgrammingEngine
+
+    config.avrdude.signature_retries = 2
+    config.avrdude.contact_settle_ms = 0
+    backend = _FlakyContact(SimulatedAvrdude(), failures=99)
+    engine = ProgrammingEngine(db, config, backend, io=None)
+
+    result = engine.run_cycle(project, "op1", skip_fixture_check=True)
+    assert not result.ok
+    assert result.error_code == "E_NO_DEVICE"
+    assert backend.attempts == 3, "retried more often than configured"
+
+
+def test_a_configuration_fault_is_not_retried(db, config, project):
+    """It answers the same way every time; retrying only makes the operator
+    wait longer for the same verdict."""
+    from progstation.core.avrdude import AvrdudeResult, SimulatedAvrdude
+    from progstation.core.programmer import ProgrammingEngine
+
+    class BadPart:
+        def __init__(self, inner):
+            self._inner = inner
+            self.attempts = 0
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def read_signature(self, mcu):
+            self.attempts += 1
+            return AvrdudeResult(
+                False, 1, "", "avrdude error: AVR Part 'nonsense' not found"
+            ), ""
+
+    config.avrdude.signature_retries = 2
+    config.avrdude.contact_settle_ms = 0
+    backend = BadPart(SimulatedAvrdude())
+    engine = ProgrammingEngine(db, config, backend, io=None)
+
+    result = engine.run_cycle(project, "op1", skip_fixture_check=True)
+    assert not result.ok
+    assert backend.attempts == 1, "retried a fault that cannot change"
+
+
+def test_retries_can_be_turned_off(db, config, project):
+    from progstation.core.avrdude import SimulatedAvrdude
+    from progstation.core.programmer import ProgrammingEngine
+
+    config.avrdude.signature_retries = 0
+    backend = _FlakyContact(SimulatedAvrdude(), failures=1)
+    engine = ProgrammingEngine(db, config, backend, io=None)
+
+    result = engine.run_cycle(project, "op1", skip_fixture_check=True)
+    assert not result.ok
+    assert backend.attempts == 1

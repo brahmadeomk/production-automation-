@@ -78,6 +78,14 @@ class AvrdudeConfig:
     #: left the operator watching step 1 for two minutes before a FAIL that
     #: was already decided.
     signature_timeout_s: int = 10
+    #: Extra attempts at the signature read before calling it a missing board.
+    #: Pogo-pin contact settles over the first few hundred milliseconds after
+    #: a part is seated, so a first read can fail on a board that is present
+    #: and fine. Retries are counted and reported: a rising rate is fixture
+    #: wear, and silently absorbing it would hide that.
+    signature_retries: int = 2
+    #: Pause between those attempts.
+    contact_settle_ms: int = 150
     #: Optional extra avrdude config fragment.  Not needed on avrdude 7.x --
     #: the reset line comes from the port -- but avrdude 6.x sites can point
     #: this at a fragment carrying ``reset = <pin>;``.

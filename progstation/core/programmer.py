@@ -324,7 +324,12 @@ class ProgrammingEngine:
 
     def _step_signature(self, project: Any, report: ProgressCallback) -> str:
         report("signature", "", None)
-        avr_result, signature = self.backend.read_signature(project["MCU"])
+        avr_result, signature, attempts = self._read_signature_settling(project)
+        if signature and attempts > 1:
+            # Said out loud rather than absorbed: a board that needs two or
+            # three goes is a board whose contact is marginal, and the count
+            # is the only warning before it starts failing outright.
+            report("signature", f"contact settled on attempt {attempts}", None)
         if not signature:
             # An unusable part id, port or binary also yields no signature.
             # Reporting that as "no device" would send the operator to the
@@ -345,8 +350,37 @@ class ProgrammingEngine:
         if not avr_result.ok and expected:
             raise NoDeviceError(detail=avr_result.tail())
         name = signature_name(signature)
-        report("signature", f"{signature}{f' ({name})' if name else ''}", True)
+        suffix = f" (attempt {attempts})" if attempts > 1 else ""
+        report("signature", f"{signature}{f' ({name})' if name else ''}{suffix}", True)
         return signature
+
+    def _read_signature_settling(self, project: Any):
+        """Read the signature, allowing pogo-pin contact time to settle.
+
+        A part just pressed into a fixture does not make contact on every pin
+        at the same instant, and the first read can fail on a board that is
+        present and perfectly good -- reprogramming the same part without
+        lifting it works every time, which is what says the part is not the
+        problem.
+
+        Each attempt is a fresh avrdude invocation, so RESET is re-asserted
+        and the target re-initialised rather than retried mid-session.
+        """
+        attempts = max(1, 1 + int(getattr(self.config.avrdude, "signature_retries", 0)))
+        settle = max(0, int(getattr(self.config.avrdude, "contact_settle_ms", 0))) / 1000
+        avr_result = None
+        signature = ""
+        for attempt in range(1, attempts + 1):
+            avr_result, signature = self.backend.read_signature(project["MCU"])
+            if signature:
+                return avr_result, signature, attempt
+            # A configuration fault answers the same way every time; retrying
+            # it only makes the operator wait longer for the same verdict.
+            if classify_failure(avr_result):
+                break
+            if attempt < attempts and settle:
+                time.sleep(settle)
+        return avr_result, signature, attempts
 
     def _step_fuses(self, project: Any, report: ProgressCallback) -> None:
         keys = ("FuseLow", "FuseHigh", "FuseExtended", "LockByte")

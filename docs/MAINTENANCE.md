@@ -309,6 +309,41 @@ The station read a valid signature that is not the one the project expects.
 Almost always the wrong product selected or the wrong board loaded. The error
 detail names both the expected and the found signature.
 
+### Fails only after the part is re-seated
+
+**Symptom: the same board reprograms repeatedly while it is left in the
+fixture, and fails as soon as it is lifted out and put back.**
+
+That is contact, and the evidence says so on its own: fuses and firmware
+travel with the chip, so neither can care whether it was lifted. Only the
+connection changed.
+
+A part pressed into a fixture does not make contact on every pin at the same
+instant, and the first signature read can fail on a board that is present and
+perfectly good. The station allows for this:
+
+```yaml
+avrdude:
+  signature_retries: 2      # extra attempts before calling it a missing board
+  contact_settle_ms: 150    # pause between them
+```
+
+Each attempt is a fresh avrdude invocation, so RESET is re-asserted and the
+target re-initialised rather than retried mid-session. A configuration fault
+is never retried -- it answers the same way every time.
+
+**Retries are reported, not absorbed.** A board that settles on attempt 2 or 3
+says so in the step log. That matters: a rising retry rate is the warning that
+the fixture is wearing, and silently swallowing it would hide exactly the
+signal you want. If boards routinely need a second attempt, service the
+fixture rather than raising the retry count:
+
+- Clean the pogo tips. Flux residue is the usual cause
+- Check spring travel; a tip that no longer rebounds has lost its force
+- Check the board stop and clamp, so parts land in the same place every time
+- Confirm the ground return. A shared ground wire for six signals is the
+  classic cause of a fixture that works until something moves
+
 ### 4.4 Intermittent `E_FLASH_VERIFY` or `E_EEPROM_VERIFY`
 
 Programming started, so the bus works — this is a marginal connection.
