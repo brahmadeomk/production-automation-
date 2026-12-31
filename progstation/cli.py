@@ -673,24 +673,24 @@ def cmd_doctor(app: StationApp, args) -> int:
     # inferring it from which restart happened to help.
     reset_pin = app.config.gpio.reset
     holder = line_holder(reset_pin, os.path.basename(app.config.avrdude.gpiochip))
-    print(f"  {'RESET line':<16}: GPIO{reset_pin}")
-    if holder is None:
-        print(f"  {'':<16}  cannot tell who holds it - install gpiod "
-              f"(`sudo apt install gpiod`) and re-run")
-    elif holder.used:
-        print(f"  {'':<16}  ** {holder.describe()} **")
-        print(f"  {'':<16}  a held line cannot be driven by avrdude: it is "
-              f"released only when that process exits")
-    else:
-        print(f"  {'':<16}  {holder.describe()}")
-
     others = station_processes()
-    if others:
-        print(f"  {'other copies':<16}: {len(others)} other progstation "
-              f"process(es) running")
-        for line in others:
-            print(f"  {'':<16}  {line}")
-        print(f"  {'':<16}  a second copy holds the same pins as the first")
+    if not args.json:
+        print(f"  {'RESET line':<16}: GPIO{reset_pin}")
+        if holder is None:
+            print(f"  {'':<16}  cannot tell who holds it - install gpiod "
+                  f"(`sudo apt install gpiod`) and re-run")
+        elif holder.used:
+            print(f"  {'':<16}  ** {holder.describe()} **")
+            print(f"  {'':<16}  a held line cannot be driven by avrdude: it "
+                  f"is released only when that process exits")
+        else:
+            print(f"  {'':<16}  {holder.describe()}")
+        if others:
+            print(f"  {'other copies':<16}: {len(others)} other progstation "
+                  f"process(es) running")
+            for line in others:
+                print(f"  {'':<16}  {line}")
+            print(f"  {'':<16}  a second copy holds the same pins as the first")
 
 
     # A station.yaml carried over from an older install can still point at an

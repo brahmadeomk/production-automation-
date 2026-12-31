@@ -313,3 +313,38 @@ def test_gui_accepts_kiosk_and_windowed_flags():
     assert parser.parse_args(["gui", "--windowed"]).windowed is True
     plain = parser.parse_args(["gui"])
     assert plain.kiosk is False and plain.windowed is False
+
+
+def test_doctor_json_stays_machine_readable_with_the_line_report(
+    station, capsys, monkeypatch
+):
+    """The RESET-holder report is a human diagnostic. Printing it in --json
+    mode corrupted the output, which is how it shipped broken once."""
+    import json
+
+    from progstation.hw import lines as lines_module
+
+    monkeypatch.setattr(lines_module, "_run", lambda *a, **k: (
+        "gpiochip0 - 54 lines:\n"
+        "\tline  25:  unnamed  \"progstation\"  output  active-low [used]\n"
+    ))
+    station("--json", "doctor")
+    out = capsys.readouterr().out
+    payload = json.loads(out)                 # must parse, not merely contain
+    assert isinstance(payload, list)
+    assert "RESET line" not in out, "human text leaked into the JSON output"
+
+
+def test_doctor_names_who_holds_the_reset_line(station, capsys, monkeypatch):
+    """Without this the station could only say 'device not responding',
+    which is the same words whether the board is absent or the line is held."""
+    from progstation.hw import lines as lines_module
+
+    monkeypatch.setattr(lines_module, "_run", lambda *a, **k: (
+        "gpiochip0 - 54 lines:\n"
+        "\tline  25:  unnamed  \"progstation\"  output  active-low [used]\n"
+    ))
+    station("doctor")
+    out = capsys.readouterr().out
+    assert "RESET line" in out
+    assert "held by progstation" in out
